@@ -9,6 +9,19 @@ namespace Microsoft.Extensions.DependencyInjection;
 
 public class XmlSerializerMvcOptionsSetupTest
 {
+    [Theory]
+    [InlineData("System.Xml.Linq.XObject")]
+    [InlineData("System.Xml.XmlNode")]
+    public void SuppressesChildValidationForXmlNodeTypes(string typeName)
+    {
+        var options = new MvcOptions();
+        new XmlSerializerMvcOptionsSetup(NullLoggerFactory.Instance).Configure(options);
+
+        Assert.Contains(options.ModelMetadataDetailsProviders,
+            provider => provider is Microsoft.AspNetCore.Mvc.ModelBinding.SuppressChildValidationMetadataProvider suppression &&
+                suppression.FullTypeName == typeName);
+    }
+
     [Fact]
     public void AddsFormatterMapping()
     {
