@@ -49,7 +49,7 @@ jobs:
       - name: Verify the normal close against the built module
         run: |
           $results = Join-Path $env:RUNNER_TEMP ancm-test
-          $assembly = 'artifacts/bin/IISExpress.FunctionalTests/Debug/net8.0/IISExpress.FunctionalTests.dll'
+          $assembly = Join-Path (Split-Path $env:TEST_PROJECT) 'bin/Debug/net8.0/IISExpress.FunctionalTests.dll'
           dotnet vstest $assembly --TestCaseFilter:FullyQualifiedName~OutOfProcessWebSocketCompletesNormalClose "--logger:trx;LogFileName=ancm.trx" "--ResultsDirectory:$results"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           [xml]$result = Get-Content (Join-Path $results ancm.trx)
