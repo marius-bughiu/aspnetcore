@@ -1,6 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -29,19 +30,74 @@ public class RemoteRendererTest
 
     private readonly IDataProtectionProvider _ephemeralDataProtectionProvider = new EphemeralDataProtectionProvider();
 
-    [Fact]
-    public async Task RetiringAnIdleBatchPreventsAnotherSend()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RetiredBatchReturnsBufferAfterBothSendsComplete(bool disposeRenderer, bool completeReconnectFirst)
     {
-        var renderer = GetRemoteRenderer(CreateServiceProvider());
-        var component = new TestComponent(builder => builder.AddContent(0, "Hello"));
-        renderer.AssignRootComponentId(component);
-        component.TriggerRender();
-        var batch = Assert.Single(renderer._unacknowledgedRenderBatches);
+        var originalSend = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reconnectSend = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sendTokens = new List<CancellationToken>();
+        var returnObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rented = new byte[16];
+        var pool = new Mock<ArrayPool<byte>>(MockBehavior.Strict);
+        pool.Setup(p => p.Rent(rented.Length)).Returns(rented);
+        pool.Setup(p => p.Return(rented, false))
+            .Callback(() => returnObserved.TrySetResult(originalSend.Task.IsCompleted && reconnectSend.Task.IsCompleted));
 
-        await batch.RetireAsync(renderer);
-        await batch.RetireAsync(renderer);
+        var data = new ArrayBuilder<byte>(rented.Length, pool.Object);
+        data.Append((byte)1);
+        var completion = new TaskCompletionSource();
+        var batch = new RemoteRenderer.UnacknowledgedRenderBatch(2, data, completion, Microsoft.Extensions.Internal.ValueStopwatch.StartNew());
+        var circuit = new CircuitClientProxy(CreateClient(originalSend), "original");
+        var renderer = GetRemoteRenderer(CreateServiceProvider(), circuit);
+        renderer._unacknowledgedRenderBatches.Enqueue(batch);
+        var originalWrite = renderer.ProcessBufferedRenderBatches();
+        circuit.SetDisconnected();
+        circuit.Transfer(CreateClient(reconnectSend), "reconnected");
+        var reconnectWrite = renderer.ProcessBufferedRenderBatches();
 
-        Assert.Same(Task.CompletedTask, batch.SendAsync(renderer));
+        Assert.Equal(2, sendTokens.Count);
+        Assert.All(sendTokens, token => Assert.False(token.IsCancellationRequested));
+        if (disposeRenderer)
+        {
+            await renderer.Dispatcher.InvokeAsync(renderer.Dispose);
+            Assert.True(completion.Task.IsCanceled);
+        }
+        else
+        {
+            await renderer.OnRenderCompletedAsync(batch.BatchId, null);
+            Assert.True(completion.Task.IsCompletedSuccessfully);
+        }
+
+        Assert.All(sendTokens, token => Assert.True(token.IsCancellationRequested));
+        Assert.False(returnObserved.Task.IsCompleted);
+        await batch.SendAsync(renderer);
+        Assert.Equal(2, sendTokens.Count);
+
+        (completeReconnectFirst ? reconnectSend : originalSend).SetResult();
+        await (completeReconnectFirst ? reconnectWrite : originalWrite).WaitAsync(Timeout);
+        Assert.False(returnObserved.Task.IsCompleted);
+
+        (completeReconnectFirst ? originalSend : reconnectSend).SetResult();
+        await Task.WhenAll(originalWrite, reconnectWrite).WaitAsync(Timeout);
+        Assert.True(await returnObserved.Task.WaitAsync(Timeout));
+        await batch.RetireAsync(renderer);
+        pool.Verify(p => p.Return(rented, false), Times.Once);
+
+        IClientProxy CreateClient(TaskCompletionSource pendingSend)
+        {
+            var client = new Mock<IClientProxy>(MockBehavior.Strict);
+            client.Setup(c => c.SendCoreAsync("JS.RenderBatch", It.IsAny<object[]>(), It.IsAny<CancellationToken>()))
+                .Returns<string, object[], CancellationToken>((_, _, token) =>
+                {
+                    sendTokens.Add(token);
+                    return pendingSend.Task;
+                });
+            return client.Object;
+        }
     }
 
     [Fact]
