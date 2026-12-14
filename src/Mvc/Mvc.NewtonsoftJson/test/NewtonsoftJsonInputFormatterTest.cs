@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,17 +26,34 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
     [Fact]
     public async Task ReadAsync_RespectsAnExistingModelStateErrorLimit()
     {
-        var formatter = CreateFormatter(allowInputFormatterExceptionMessages: true);
-        var httpContext = GetHttpContext(Encoding.UTF8.GetBytes("[\"invalid\"]"));
+        var errors = new HashSet<Exception>();
+        var settings = new JsonSerializerSettings { Error = (_, e) => errors.Add(e.ErrorContext.Error) };
+        var formatter = CreateFormatter(settings);
+        var httpContext = GetHttpContext(Encoding.UTF8.GetBytes("""["red","blue","green"]"""));
         var context = CreateInputFormatterContext(typeof(List<int>), httpContext);
-        context.ModelState.MaxAllowedErrors = 1;
-        context.ModelState.TryAddModelError("previous", "Existing validation error");
+        context.ModelState.MaxAllowedErrors = 2;
+        Assert.True(context.ModelState.TryAddModelError("previous", "Existing validation error"));
 
         var result = await formatter.ReadAsync(context);
 
         Assert.True(result.HasError);
-        Assert.True(context.ModelState.HasReachedMaxErrors);
-        Assert.Equal(1, context.ModelState.ErrorCount);
+        Assert.Equal("Existing validation error", Assert.Single(context.ModelState["previous"].Errors).ErrorMessage);
+        Assert.IsType<TooManyModelErrorsException>(Assert.Single(context.ModelState[string.Empty].Errors).Exception);
+        Assert.Equal(2, errors.Count);
+    }
+
+    [Fact]
+    public async Task ReadAsync_RecordsAnErrorWhenTheBudgetIsZero()
+    {
+        var formatter = CreateFormatter();
+        var context = CreateInputFormatterContext(typeof(int?), GetHttpContext(Encoding.UTF8.GetBytes("\"blue\"")));
+        context.ModelState.MaxAllowedErrors = 0;
+
+        var result = await formatter.ReadAsync(context);
+
+        Assert.True(result.HasError);
+        Assert.False(context.ModelState.IsValid);
+        Assert.IsType<TooManyModelErrorsException>(Assert.Single(context.ModelState[string.Empty].Errors).Exception);
     }
 
     [Fact]

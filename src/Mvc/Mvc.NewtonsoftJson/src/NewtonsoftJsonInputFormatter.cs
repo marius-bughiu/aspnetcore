@@ -226,6 +226,12 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
             // Leave the error unhandled to stop deserialization once ModelState cannot retain more errors.
             if (context.ModelState.HasReachedMaxErrors)
             {
+                if (context.ModelState.ErrorCount == 0)
+                {
+                    // A zero error budget still records the standard error-limit marker.
+                    context.ModelState.TryAddModelError(string.Empty, eventArgs.ErrorContext.Error, context.Metadata);
+                }
+
                 abortDeserialization = true;
                 return;
             }
