@@ -33,10 +33,10 @@ jobs:
         with:
           vs-version: '[17.0,18.0)'
           msbuild-architecture: x64
-      - name: Build repository tasks
-        run: msbuild eng/tools/RepoTasks/RepoTasks.csproj -restore -p:Configuration=Release -nologo -v:minimal
       - name: Generate the repository build properties
         run: msbuild eng/tools/GenerateFiles/GenerateFiles.csproj -restore -t:GenerateDirectoryBuildFiles -nologo -v:minimal
+      - name: Build repository tasks
+        run: msbuild eng/tools/RepoTasks/RepoTasks.csproj -restore -p:Configuration=Release -nologo -v:minimal
       - name: Compile the x64 out-of-process module
         run: msbuild src/Servers/IIS/AspNetCoreModuleV2/OutOfProcessRequestHandler/OutOfProcessRequestHandler.vcxproj -restore -p:Configuration=Debug -p:Platform=x64 -nologo -v:minimal
       - name: Build the IIS Express functional test and its native assets
