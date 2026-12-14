@@ -30,6 +30,21 @@ public class RemoteRendererTest
     private readonly IDataProtectionProvider _ephemeralDataProtectionProvider = new EphemeralDataProtectionProvider();
 
     [Fact]
+    public async Task RetiringAnIdleBatchPreventsAnotherSend()
+    {
+        var renderer = GetRemoteRenderer(CreateServiceProvider());
+        var component = new TestComponent(builder => builder.AddContent(0, "Hello"));
+        renderer.AssignRootComponentId(component);
+        component.TriggerRender();
+        var batch = Assert.Single(renderer._unacknowledgedRenderBatches);
+
+        await batch.RetireAsync(renderer);
+        await batch.RetireAsync(renderer);
+
+        Assert.Same(Task.CompletedTask, batch.SendAsync(renderer));
+    }
+
+    [Fact]
     public void WritesAreBufferedWhenTheClientIsOffline()
     {
         // Arrange
