@@ -330,7 +330,7 @@ public class Http3TimeoutTests : Http3TestBase
     }
 
     [Fact]
-    public async Task DATA_Received_TooSlowlyOnSmallRead_AbortsConnectionAfterGracePeriod()
+    public async Task DATA_Received_TooSlowlyOnSmallRead_AbortsStreamAfterGracePeriod()
     {
         var mockTimeProvider = _serviceContext.MockTimeProvider;
         var limits = _serviceContext.ServerOptions.Limits;
@@ -362,11 +362,7 @@ public class Http3TimeoutTests : Http3TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
-        await Http3Api.WaitForConnectionErrorAsync<ConnectionAbortedException>(
-            ignoreNonGoAwayFrames: false,
-            expectedLastStreamId: 4,
-            Http3ErrorCode.InternalError,
-            null);
+        await requestStream.WaitForStreamErrorAsync(Http3ErrorCode.RequestCancelled);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();
     }
@@ -523,7 +519,7 @@ public class Http3TimeoutTests : Http3TestBase
     }
 
     [Fact]
-    public async Task DATA_Received_TooSlowlyOnLargeRead_AbortsConnectionAfterRateTimeout()
+    public async Task DATA_Received_TooSlowlyOnLargeRead_AbortsStreamAfterRateTimeout()
     {
         var mockTimeProvider = _serviceContext.MockTimeProvider;
         var limits = _serviceContext.ServerOptions.Limits;
@@ -559,17 +555,13 @@ public class Http3TimeoutTests : Http3TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
-        await Http3Api.WaitForConnectionErrorAsync<ConnectionAbortedException>(
-            ignoreNonGoAwayFrames: false,
-            expectedLastStreamId: null,
-            Http3ErrorCode.InternalError,
-            null);
+        await requestStream.WaitForStreamErrorAsync(Http3ErrorCode.RequestCancelled);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();
     }
 
     [Fact]
-    public async Task DATA_Received_TooSlowlyOnMultipleStreams_AbortsConnectionAfterAdditiveRateTimeout()
+    public async Task DATA_Received_TooSlowlyOnMultipleStreams_AbortsStreamAfterAdditiveRateTimeout()
     {
         var mockTimeProvider = _serviceContext.MockTimeProvider;
         var limits = _serviceContext.ServerOptions.Limits;
@@ -614,17 +606,14 @@ public class Http3TimeoutTests : Http3TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
-        await Http3Api.WaitForConnectionErrorAsync<ConnectionAbortedException>(
-            ignoreNonGoAwayFrames: false,
-            expectedLastStreamId: null,
-            Http3ErrorCode.InternalError,
-            null);
+        await requestStream1.WaitForStreamErrorAsync(Http3ErrorCode.RequestCancelled);
+        await requestStream2.WaitForStreamErrorAsync(Http3ErrorCode.RequestCancelled);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();
     }
 
     [Fact]
-    public async Task DATA_Received_TooSlowlyOnSecondStream_AbortsConnectionAfterNonAdditiveRateTimeout()
+    public async Task DATA_Received_TooSlowlyOnSecondStream_AbortsStreamAfterNonAdditiveRateTimeout()
     {
         var mockTimeProvider = _serviceContext.MockTimeProvider;
         var limits = _serviceContext.ServerOptions.Limits;
@@ -670,11 +659,7 @@ public class Http3TimeoutTests : Http3TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
-        await Http3Api.WaitForConnectionErrorAsync<ConnectionAbortedException>(
-            ignoreNonGoAwayFrames: false,
-            expectedLastStreamId: null,
-            Http3ErrorCode.InternalError,
-            null);
+        await requestStream2.WaitForStreamErrorAsync(Http3ErrorCode.RequestCancelled);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();
     }

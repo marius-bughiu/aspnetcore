@@ -603,7 +603,7 @@ public class Http2TimeoutTests : Http2TestBase
     }
 
     [Fact]
-    public async Task DATA_Received_TooSlowlyOnSmallRead_AbortsConnectionAfterGracePeriod()
+    public async Task DATA_Received_TooSlowlyOnSmallRead_AbortsStreamAfterGracePeriod()
     {
         var limits = _serviceContext.ServerOptions.Limits;
 
@@ -635,21 +635,16 @@ public class Http2TimeoutTests : Http2TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
-        await WaitForConnectionErrorAsync<ConnectionAbortedException>(
-            ignoreNonGoAwayFrames: false,
-            expectedLastStreamId: int.MaxValue,
-            Http2ErrorCode.INTERNAL_ERROR,
-            null);
-
-        _mockConnectionContext.Verify(c => c.Abort(It.Is<ConnectionAbortedException>(e =>
-             e.Message == CoreStrings.BadRequest_RequestBodyTimeout)), Times.Once);
+        await WaitForStreamErrorAsync(1, Http2ErrorCode.INTERNAL_ERROR, CoreStrings.BadRequest_RequestBodyTimeout);
+        await StopConnectionAsync(expectedLastStreamId: 1, ignoreNonGoAwayFrames: false);
+        _mockConnectionContext.Verify(c => c.Abort(It.IsAny<ConnectionAbortedException>()), Times.Never);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();
         _mockConnectionContext.VerifyNoOtherCalls();
     }
 
     [Fact]
-    public async Task DATA_Received_TooSlowlyOnLargeRead_AbortsConnectionAfterRateTimeout()
+    public async Task DATA_Received_TooSlowlyOnLargeRead_AbortsStreamAfterRateTimeout()
     {
         var limits = _serviceContext.ServerOptions.Limits;
 
@@ -685,21 +680,16 @@ public class Http2TimeoutTests : Http2TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
-        await WaitForConnectionErrorAsync<ConnectionAbortedException>(
-            ignoreNonGoAwayFrames: false,
-            expectedLastStreamId: int.MaxValue,
-            Http2ErrorCode.INTERNAL_ERROR,
-            null);
-
-        _mockConnectionContext.Verify(c => c.Abort(It.Is<ConnectionAbortedException>(e =>
-             e.Message == CoreStrings.BadRequest_RequestBodyTimeout)), Times.Once);
+        await WaitForStreamErrorAsync(1, Http2ErrorCode.INTERNAL_ERROR, CoreStrings.BadRequest_RequestBodyTimeout);
+        await StopConnectionAsync(expectedLastStreamId: 1, ignoreNonGoAwayFrames: false);
+        _mockConnectionContext.Verify(c => c.Abort(It.IsAny<ConnectionAbortedException>()), Times.Never);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();
         _mockConnectionContext.VerifyNoOtherCalls();
     }
 
     [Fact]
-    public async Task DATA_Received_TooSlowlyOnMultipleStreams_AbortsConnectionAfterAdditiveRateTimeout()
+    public async Task DATA_Received_TooSlowlyOnMultipleStreams_AbortsStreamAfterAdditiveRateTimeout()
     {
         var limits = _serviceContext.ServerOptions.Limits;
 
@@ -751,21 +741,17 @@ public class Http2TimeoutTests : Http2TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
-        await WaitForConnectionErrorAsync<ConnectionAbortedException>(
-            ignoreNonGoAwayFrames: false,
-            expectedLastStreamId: int.MaxValue,
-            Http2ErrorCode.INTERNAL_ERROR,
-            null);
-
-        _mockConnectionContext.Verify(c => c.Abort(It.Is<ConnectionAbortedException>(e =>
-             e.Message == CoreStrings.BadRequest_RequestBodyTimeout)), Times.Once);
+        await WaitForStreamErrorAsync(1, Http2ErrorCode.INTERNAL_ERROR, CoreStrings.BadRequest_RequestBodyTimeout);
+        await WaitForStreamErrorAsync(3, Http2ErrorCode.INTERNAL_ERROR, CoreStrings.BadRequest_RequestBodyTimeout);
+        await StopConnectionAsync(expectedLastStreamId: 3, ignoreNonGoAwayFrames: false);
+        _mockConnectionContext.Verify(c => c.Abort(It.IsAny<ConnectionAbortedException>()), Times.Never);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();
         _mockConnectionContext.VerifyNoOtherCalls();
     }
 
     [Fact]
-    public async Task DATA_Received_TooSlowlyOnSecondStream_AbortsConnectionAfterNonAdditiveRateTimeout()
+    public async Task DATA_Received_TooSlowlyOnSecondStream_AbortsStreamAfterNonAdditiveRateTimeout()
     {
         var limits = _serviceContext.ServerOptions.Limits;
 
@@ -818,14 +804,9 @@ public class Http2TimeoutTests : Http2TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
-        await WaitForConnectionErrorAsync<ConnectionAbortedException>(
-            ignoreNonGoAwayFrames: false,
-            expectedLastStreamId: int.MaxValue,
-            Http2ErrorCode.INTERNAL_ERROR,
-            null);
-
-        _mockConnectionContext.Verify(c => c.Abort(It.Is<ConnectionAbortedException>(e =>
-             e.Message == CoreStrings.BadRequest_RequestBodyTimeout)), Times.Once);
+        await WaitForStreamErrorAsync(3, Http2ErrorCode.INTERNAL_ERROR, CoreStrings.BadRequest_RequestBodyTimeout);
+        await StopConnectionAsync(expectedLastStreamId: 3, ignoreNonGoAwayFrames: false);
+        _mockConnectionContext.Verify(c => c.Abort(It.IsAny<ConnectionAbortedException>()), Times.Never);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();
         _mockConnectionContext.VerifyNoOtherCalls();
@@ -957,14 +938,9 @@ public class Http2TimeoutTests : Http2TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
-        await WaitForConnectionErrorAsync<ConnectionAbortedException>(
-            ignoreNonGoAwayFrames: false,
-            expectedLastStreamId: int.MaxValue,
-            Http2ErrorCode.INTERNAL_ERROR,
-            null);
-
-        _mockConnectionContext.Verify(c => c.Abort(It.Is<ConnectionAbortedException>(e =>
-             e.Message == CoreStrings.BadRequest_RequestBodyTimeout)), Times.Once);
+        await WaitForStreamErrorAsync(3, Http2ErrorCode.INTERNAL_ERROR, CoreStrings.BadRequest_RequestBodyTimeout);
+        await StopConnectionAsync(expectedLastStreamId: 3, ignoreNonGoAwayFrames: false);
+        _mockConnectionContext.Verify(c => c.Abort(It.IsAny<ConnectionAbortedException>()), Times.Never);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();
         _mockConnectionContext.VerifyNoOtherCalls();

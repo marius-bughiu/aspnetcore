@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging.Testing;
 using Moq;
 using Xunit;
 using Xunit.Sdk;
+using RequestProtocol = Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol;
 
 namespace Microsoft.AspNetCore.Server.Kestrel.Core.Tests;
 
@@ -903,8 +904,8 @@ public class MessageBodyTests : LoggedTest
             body.AdvanceTo(readResult.Buffer.End);
 
             // Due to the limits set on HttpProtocol.RequestBodyPipe, backpressure should be triggered on every write to that pipe.
-            mockTimeoutControl.Verify(timeoutControl => timeoutControl.StopTimingRead(), Times.Exactly(2));
-            mockTimeoutControl.Verify(timeoutControl => timeoutControl.StartTimingRead(), Times.Exactly(2));
+            mockTimeoutControl.Verify(timeoutControl => timeoutControl.StopTimingRead(It.IsAny<RequestProtocol>()), Times.Exactly(2));
+            mockTimeoutControl.Verify(timeoutControl => timeoutControl.StartTimingRead(It.IsAny<RequestProtocol>()), Times.Exactly(2));
         }
     }
 
@@ -918,7 +919,7 @@ public class MessageBodyTests : LoggedTest
             var minReadRate = input.Http1Connection.MinRequestBodyDataRate;
             var mockTimeoutControl = new Mock<ITimeoutControl>();
             mockTimeoutControl
-                .Setup(timeoutControl => timeoutControl.StartRequestBody(minReadRate))
+                .Setup(timeoutControl => timeoutControl.StartRequestBody(It.IsAny<RequestProtocol>(), minReadRate))
                 .Callback(() => startRequestBodyCalled = true);
 
             input.Http1ConnectionContext.TimeoutControl = mockTimeoutControl.Object;
@@ -962,14 +963,14 @@ public class MessageBodyTests : LoggedTest
 
             Assert.True((await body.ReadAsync()).IsCompleted);
 
-            mockTimeoutControl.Verify(timeoutControl => timeoutControl.StartRequestBody(minReadRate), Times.Never);
-            mockTimeoutControl.Verify(timeoutControl => timeoutControl.StopRequestBody(), Times.Never);
+            mockTimeoutControl.Verify(timeoutControl => timeoutControl.StartRequestBody(It.IsAny<RequestProtocol>(), minReadRate), Times.Never);
+            mockTimeoutControl.Verify(timeoutControl => timeoutControl.StopRequestBody(It.IsAny<RequestProtocol>()), Times.Never);
 
             // Due to the limits set on HttpProtocol.RequestBodyPipe, backpressure should be triggered on every
             // write to that pipe. Verify that read timing pause and resume are not called on upgrade
             // requests.
-            mockTimeoutControl.Verify(timeoutControl => timeoutControl.StopTimingRead(), Times.Never);
-            mockTimeoutControl.Verify(timeoutControl => timeoutControl.StartTimingRead(), Times.Never);
+            mockTimeoutControl.Verify(timeoutControl => timeoutControl.StopTimingRead(It.IsAny<RequestProtocol>()), Times.Never);
+            mockTimeoutControl.Verify(timeoutControl => timeoutControl.StartTimingRead(It.IsAny<RequestProtocol>()), Times.Never);
 
             await body.StopAsync();
         }
