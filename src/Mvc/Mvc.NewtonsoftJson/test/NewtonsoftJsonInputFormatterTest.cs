@@ -23,6 +23,22 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
     private readonly JsonSerializerSettings _serializerSettings = new JsonSerializerSettings();
 
     [Fact]
+    public async Task ReadAsync_RespectsAnExistingModelStateErrorLimit()
+    {
+        var formatter = CreateFormatter(allowInputFormatterExceptionMessages: true);
+        var httpContext = GetHttpContext(Encoding.UTF8.GetBytes("[\"invalid\"]"));
+        var context = CreateInputFormatterContext(typeof(List<int>), httpContext);
+        context.ModelState.MaxAllowedErrors = 1;
+        context.ModelState.TryAddModelError("previous", "Existing validation error");
+
+        var result = await formatter.ReadAsync(context);
+
+        Assert.True(result.HasError);
+        Assert.True(context.ModelState.HasReachedMaxErrors);
+        Assert.Equal(1, context.ModelState.ErrorCount);
+    }
+
+    [Fact]
     public async Task Constructor_BuffersRequestBody_UsingDefaultOptions()
     {
         // Arrange
