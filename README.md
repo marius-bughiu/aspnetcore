@@ -1,3 +1,15 @@
+# Forever CLR for .NET 8 · ASP.NET Core
+
+Forever CLR is an independent, open-source project that maintains .NET 8 after Microsoft's end of support by backporting applicable security fixes. The ASP.NET Core repository builds the Linux x64 shared framework and libraries including `Forever.Microsoft.AspNetCore.JsonPatch`. The shared framework archive requires a compatible .NET 8 runtime.
+
+The servicing branch here is [`release/8.0`](https://github.com/marius-bughiu/aspnetcore/tree/release/8.0). Each stable .NET `10.0.P` servicing release maps to one Forever CLR `8.0.(100 + P)` release after all applicable advisories are resolved. For example, `10.0.16` maps to `8.0.116`. The SDK keeps its own feature-band version. Public NuGet packages use the `Forever.` prefix and preserve upstream assembly names. [Version policy](https://github.com/marius-bughiu/dotnet#release-versions)
+
+[Download Forever CLR releases](https://github.com/marius-bughiu/dotnet/releases) · [Track this component’s advisories](https://github.com/marius-bughiu/aspnetcore/issues?q=is%3Aissue+label%3Anet8-servicing) · [Build this component](https://github.com/marius-bughiu/aspnetcore/blob/release/8.0/.github/fork-release/build.md)
+
+---
+
+## Upstream project documentation
+
 ASP.NET Core
 ============
 
