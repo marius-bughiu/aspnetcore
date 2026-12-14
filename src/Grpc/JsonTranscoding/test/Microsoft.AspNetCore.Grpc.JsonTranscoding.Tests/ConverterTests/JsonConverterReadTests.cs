@@ -25,6 +25,16 @@ public class JsonConverterReadTests
     }
 
     [Fact]
+    public void Any_ReadsWellKnownValueBeforeTypeMetadata()
+    {
+        var json = """{"value":42,"@type":"type.googleapis.com/google.protobuf.Int32Value"}""";
+
+        var any = AssertReadJson<Any>(json);
+
+        Assert.Equal(42, any.Unpack<Int32Value>().Value);
+    }
+
+    [Fact]
     public void NonJsonName()
     {
         var json = @"{
