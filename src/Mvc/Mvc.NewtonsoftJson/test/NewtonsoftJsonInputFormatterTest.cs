@@ -42,13 +42,19 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
         Assert.Equal("Earlier validation error.", Assert.Single(context.ModelState["earlier"].Errors).ErrorMessage);
     }
 
-    [Fact]
-    public async Task ReadAsync_StopsAfterMvcExhaustsBudgetEvenWhenParentHandlesError()
+    [Theory]
+    [InlineData(MetadataPropertyHandling.Default, false)]
+    [InlineData(MetadataPropertyHandling.Default, true)]
+    [InlineData(MetadataPropertyHandling.ReadAhead, false)]
+    [InlineData(MetadataPropertyHandling.ReadAhead, true)]
+    public async Task ReadAsync_StopsAfterMvcExhaustsBudgetEvenWhenParentHandlesError(
+        MetadataPropertyHandling mode, bool applicationError)
     {
         // Use valid data and a controlled converter failure. A later property would
         // normally call the same converter again.
-        var converter = new CountingIntConverter();
-        var settings = new JsonSerializerSettings();
+        Exception error = applicationError ? new InvalidOperationException("Application converter failed.") : new FormatException();
+        var converter = new CountingIntConverter(error);
+        var settings = new JsonSerializerSettings { MetadataPropertyHandling = mode };
         settings.Converters.Add(converter);
         var formatter = CreateFormatter(settings);
         var http = GetHttpContext(Encoding.UTF8.GetBytes("""{"Item":{"Quantity":1},"Total":2}"""));
@@ -57,11 +63,32 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
         context.ModelState.AddModelError("previous", "Existing validation error");
         Assert.True(context.ModelState.HasReachedMaxErrors);
 
-        var result = await formatter.ReadAsync(context);
+        if (applicationError)
+        {
+            var actual = await Assert.ThrowsAsync<InvalidOperationException>(() => formatter.ReadAsync(context));
+            Assert.Same(error, actual);
+        }
+        else
+        {
+            var result = await formatter.ReadAsync(context);
+            Assert.True(result.HasError);
+        }
 
-        Assert.True(result.HasError);
-        Assert.True(converter.Error.Data.Contains("HandledByParent"));
         Assert.Equal(1, converter.Calls);
+        if (mode == MetadataPropertyHandling.Default)
+        {
+            Assert.True(error.Data.Contains("HandledByParent"));
+            Assert.Equal(JsonToken.None, error.Data["BeforeTypedRead"]);
+            Assert.True(error.Data.Contains("TypedValue"));
+            Assert.Null(error.Data["TypedValue"]);
+            Assert.Equal(JsonToken.None, error.Data["AfterTypedRead"]);
+        }
+        else
+        {
+            // The buffered reader must unwind before a parent can resume it.
+            Assert.IsAssignableFrom<Newtonsoft.Json.Linq.JTokenReader>(error.Data["Reader"]);
+            Assert.False(error.Data.Contains("HandledByParent"));
+        }
     }
 
     private sealed class OrderWithErrorHandler
@@ -72,7 +99,14 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
         [OnError]
         internal void HandleError(System.Runtime.Serialization.StreamingContext context, ErrorContext error)
         {
-            error.Error.Data["HandledByParent"] = true;
+            if (error.Error.Data["Reader"] is JsonReader reader)
+            {
+                error.Error.Data["HandledByParent"] = true;
+                error.Error.Data["BeforeTypedRead"] = reader.TokenType;
+                error.Error.Data["TypedValue"] = reader.ReadAsInt32();
+                error.Error.Data["AfterTypedRead"] = reader.TokenType;
+            }
+
             error.Handled = true;
         }
     }
@@ -82,20 +116,50 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
         public int Quantity { get; set; }
     }
 
-    private sealed class CountingIntConverter : JsonConverter<int>
+    private sealed class CountingIntConverter(Exception error) : JsonConverter<int>
     {
-        public FormatException Error { get; } = new FormatException("Test converter stopped.");
         public int Calls { get; private set; }
 
         public override int ReadJson(JsonReader reader, Type objectType, int existingValue, bool hasExistingValue, JsonSerializer serializer)
         {
             if (++Calls == 1)
             {
-                throw Error;
+                error.Data["Reader"] = reader;
+                throw error;
             }
 
             return Convert.ToInt32(reader.Value, CultureInfo.InvariantCulture);
         }
+
+        public override void WriteJson(JsonWriter writer, int value, JsonSerializer serializer)
+            => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(MetadataPropertyHandling.Default)]
+    [InlineData(MetadataPropertyHandling.ReadAhead)]
+    public async Task ReadAsync_PreservesAnEarlierApplicationErrorAtTheLimit(MetadataPropertyHandling mode)
+    {
+        var error = new InvalidOperationException("Application converter failed.");
+        var converter = new SequentialErrorConverter(error);
+        var settings = new JsonSerializerSettings { MetadataPropertyHandling = mode };
+        settings.Converters.Add(converter);
+        var formatter = CreateFormatter(settings);
+        var context = CreateInputFormatterContext(typeof(int[]), GetHttpContext(Encoding.UTF8.GetBytes("[1,2]")));
+        context.ModelState.MaxAllowedErrors = 1;
+
+        var actual = await Assert.ThrowsAsync<InvalidOperationException>(() => formatter.ReadAsync(context));
+
+        Assert.Same(error, actual);
+        Assert.Equal(2, converter.Calls);
+    }
+
+    private sealed class SequentialErrorConverter(Exception firstError) : JsonConverter<int>
+    {
+        public int Calls { get; private set; }
+
+        public override int ReadJson(JsonReader reader, Type objectType, int existingValue, bool hasExistingValue, JsonSerializer serializer)
+            => throw (++Calls == 1 ? firstError : new FormatException());
 
         public override void WriteJson(JsonWriter writer, int value, JsonSerializer serializer)
             => throw new NotSupportedException();

@@ -43,6 +43,25 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
         public override string? ReadAsString() => Stopped ? null : base.ReadAsString();
     }
 
+    // ReadAhead can replace the input reader with an independent, buffered JTokenReader.
+    // The error event must then unwind the serializer itself, not just stop the text reader.
+    private sealed class BufferedReadAbortedException : Exception
+    {
+    }
+
+    private static bool IsInputError(Exception error)
+        => error is JsonException or OverflowException or FormatException;
+
+    private static bool IsBufferedAbort(Exception error, BufferedReadAbortedException? abort)
+    {
+        // Json.NET 13.0.3 reports a new error thrown from an active error callback as
+        // a context mismatch when there is an enclosing object (GetErrorContext).
+        // Only recognize that specific diagnostic during our own buffered unwind.
+        return abort is not null && (ReferenceEquals(error, abort) ||
+            (error is InvalidOperationException { Message: "Current error context error is different to requested error." } &&
+             error.Source == typeof(JsonSerializer).Assembly.GetName().Name));
+    }
+
     private readonly IArrayPool<char> _charPool;
     private readonly ILogger _logger;
     private readonly ObjectPoolProvider _objectPoolProvider;
@@ -162,7 +181,9 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
         }
 
         var successful = true;
-        Exception? exception = null;
+        ExceptionDispatchInfo? applicationError = null;
+        BufferedReadAbortedException? bufferedAbort = null;
+        bool readAhead;
         object? model = null;
         InputFormatterJsonReader jsonReader;
 
@@ -174,6 +195,7 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
 
             var type = context.ModelType;
             var jsonSerializer = CreateJsonSerializer(context);
+            readAhead = jsonSerializer.MetadataPropertyHandling == MetadataPropertyHandling.ReadAhead;
             jsonSerializer.Error += ErrorHandler;
 
             if (_jsonOptions.ReadJsonWithRequestCulture)
@@ -185,12 +207,10 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
             {
                 model = jsonSerializer.Deserialize(jsonReader, type);
             }
-            // Catch exceptions that the formatter treats as deserialization failures rather than rethrowing.
-            catch (Exception deserializationException)
-                when (jsonReader.Stopped &&
-                    deserializationException is JsonException or OverflowException or FormatException)
+            catch (Exception error) when (jsonReader.Stopped &&
+                (IsInputError(error) || IsBufferedAbort(error, bufferedAbort)))
             {
-                exception = deserializationException;
+                // ModelState owns the limit marker. Preserve any earlier application failure.
             }
             finally
             {
@@ -221,19 +241,7 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
             }
         }
 
-        if (exception is not null && exception is not (JsonException or OverflowException or FormatException))
-        {
-            // At this point we've already recorded all exceptions as an entry in the ModelStateDictionary.
-            // We only need to rethrow an exception if we believe it needs to be handled by something further up
-            // the stack.
-            // JsonException, OverflowException, and FormatException are assumed to be only encountered when
-            // parsing the JSON and are consequently "safe" to be exposed as part of ModelState. Everything else
-            // needs to be rethrown.
-
-            var exceptionDispatchInfo = ExceptionDispatchInfo.Capture(exception);
-            exceptionDispatchInfo.Throw();
-        }
-
+        applicationError?.Throw();
         return InputFormatterResult.Failure();
 
         void ErrorHandler(object? sender, Newtonsoft.Json.Serialization.ErrorEventArgs eventArgs)
@@ -246,14 +254,26 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
             }
 
             successful = false;
+            var exception = eventArgs.ErrorContext.Error;
+            if (!IsInputError(exception))
+            {
+                // Another callback may handle this error or report a later input error.
+                applicationError ??= ExceptionDispatchInfo.Capture(exception);
+            }
 
-            // Leave the error unhandled to stop deserialization once ModelState cannot retain more errors.
+            // Do not continue conversion once ModelState cannot retain more errors.
             if (context.ModelState.HasReachedMaxErrors)
             {
                 // The limit may have changed since earlier errors were recorded.
                 // ModelState tracks whether it has already added the limit marker.
                 context.ModelState.TryAddModelError(string.Empty, eventArgs.ErrorContext.Error, context.Metadata);
                 jsonReader.StopReading();
+                if (readAhead)
+                {
+                    bufferedAbort = new BufferedReadAbortedException();
+                    throw bufferedAbort;
+                }
+
                 return;
             }
 
@@ -343,8 +363,6 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
 
             // Handle path combinations such as ""+"Property", "Parent"+"Property", or "Parent"+"[12]".
             var key = ModelNames.CreatePropertyModelName(context.ModelName, path);
-
-            exception = eventArgs.ErrorContext.Error;
 
             var metadata = GetPathMetadata(context.Metadata, path);
             var modelStateException = WrapExceptionForModelState(exception);
