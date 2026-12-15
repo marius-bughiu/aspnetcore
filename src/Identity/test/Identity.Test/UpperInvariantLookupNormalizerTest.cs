@@ -24,11 +24,12 @@ public class UpperInvariantLookupNormalizerTest
         using var remote = RemoteExecutor.Invoke(static expectedSetting =>
         {
             var normalizer = new UpperInvariantLookupNormalizer();
-            var name = new string('a', 256) + "é";
+            var name = new string('a', 255) + "e\u0301";
             if (expectedSetting == "true")
             {
-                Assert.Equal(name.ToUpperInvariant(), normalizer.NormalizeName(name));
-                Assert.Equal(name.ToUpperInvariant(), normalizer.NormalizeEmail(name));
+                var expected = new string('A', 255) + "É";
+                Assert.Equal(expected, normalizer.NormalizeName(name));
+                Assert.Equal(expected, normalizer.NormalizeEmail(name));
             }
             else
             {
