@@ -2,7 +2,9 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Example.Hello;
 using Google.Protobuf;
 using Google.Protobuf.Reflection;
@@ -22,6 +24,50 @@ public class JsonConverterReadTests
     public JsonConverterReadTests(ITestOutputHelper output)
     {
         _output = output;
+    }
+
+    [Theory]
+    [InlineData("""{"value":42,"@type":"type.googleapis.com/google.protobuf.Int32Value"}""")]
+    [InlineData("""{"@type":"type.googleapis.com/google.protobuf.Int32Value","value":42}""")]
+    public void Any_DeserializesWrapperFromTheOriginalInput(string json)
+    {
+        var source = Encoding.UTF8.GetBytes(json);
+        var registry = new DescriptorRegistry();
+        registry.RegisterFileDescriptor(AnyReflection.Descriptor);
+        var options = CreateSerializerOptions(null, TypeRegistry.FromFiles(Int32Value.Descriptor.File), registry);
+        options.Converters.Insert(0, new SourceCheckingInt32Converter(source));
+
+        var result = JsonSerializer.Deserialize<Any>(source, options);
+
+        Assert.Equal(42, result!.Unpack<Int32Value>().Value);
+    }
+
+    [Fact]
+    public async Task Any_ReadsApplicationFieldsAcrossShortStreamReads()
+    {
+        var registry = new DescriptorRegistry();
+        registry.RegisterFileDescriptor(AnyReflection.Descriptor);
+        var options = CreateSerializerOptions(null, TypeRegistry.FromFiles(HelloRequest.Descriptor.File), registry);
+        options.DefaultBufferSize = 8;
+        var source = Encoding.UTF8.GetBytes("""{"name":"Ada","@type":"type.googleapis.com/transcoding.HelloRequest"}""");
+        using var stream = new MemoryStream(source);
+
+        var result = await JsonSerializer.DeserializeAsync<Any>(stream, options);
+
+        Assert.Equal("Ada", result!.Unpack<HelloRequest>().Name);
+    }
+
+    private sealed class SourceCheckingInt32Converter(byte[] source) : JsonConverter<Int32Value>
+    {
+        public override Int32Value Read(ref Utf8JsonReader reader, System.Type typeToConvert, JsonSerializerOptions options)
+        {
+            // A reserialized or copied subtree would give the converter a different backing buffer.
+            Assert.True(source.AsSpan().Overlaps(reader.ValueSpan));
+            return new Int32Value { Value = reader.GetInt32() };
+        }
+
+        public override void Write(Utf8JsonWriter writer, Int32Value value, JsonSerializerOptions options)
+            => throw new NotSupportedException();
     }
 
     [Fact]
