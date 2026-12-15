@@ -111,8 +111,8 @@ public class RemoteRendererTest
         var firstReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pool.SetupSequence(p => p.Rent(16)).Returns(firstBuffer).Returns(secondBuffer);
-        pool.Setup(p => p.Return(firstBuffer, false)).Callback(() => firstReturned.TrySetResult());
-        pool.Setup(p => p.Return(secondBuffer, false)).Callback(() => secondReturned.TrySetResult());
+        pool.Setup(p => p.Return(It.Is<byte[]>(buffer => ReferenceEquals(buffer, firstBuffer)), false)).Callback(() => firstReturned.TrySetResult());
+        pool.Setup(p => p.Return(It.Is<byte[]>(buffer => ReferenceEquals(buffer, secondBuffer)), false)).Callback(() => secondReturned.TrySetResult());
 
         var writes = new Dictionary<long, (ArraySegment<byte> Data, CancellationToken Token, TaskCompletionSource Pending)>();
         var client = new Mock<IClientProxy>(MockBehavior.Strict);
@@ -159,8 +159,8 @@ public class RemoteRendererTest
         writes[second.BatchId].Pending.SetResult();
         await sending.WaitAsync(Timeout);
         await secondReturned.Task.WaitAsync(Timeout);
-        pool.Verify(p => p.Return(firstBuffer, false), Times.Once);
-        pool.Verify(p => p.Return(secondBuffer, false), Times.Once);
+        pool.Verify(p => p.Return(It.Is<byte[]>(buffer => ReferenceEquals(buffer, firstBuffer)), false), Times.Once);
+        pool.Verify(p => p.Return(It.Is<byte[]>(buffer => ReferenceEquals(buffer, secondBuffer)), false), Times.Once);
 
         RemoteRenderer.UnacknowledgedRenderBatch EnqueueBatch(long id, byte value)
         {
