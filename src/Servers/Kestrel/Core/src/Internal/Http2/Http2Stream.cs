@@ -149,7 +149,7 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
                     Log.RequestBodyNotEntirelyRead(ConnectionIdFeature, TraceIdentifier);
                 }
 
-                var (oldState, newState) = ApplyCompletionFlag(StreamCompletionFlags.Aborted, sendsReset: !errored);
+                var (oldState, newState) = ApplyCompletionFlag(StreamCompletionFlags.Aborted, errored ? null : new ConcurrentPipeWriter.FlushCheckpoint());
                 if (oldState != newState)
                 {
                     Debug.Assert(_decrementCalled);
@@ -567,9 +567,9 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
         Abort(new IOException(CoreStrings.HttpStreamResetByClient));
     }
 
-    public void Abort(IOException abortReason)
+    public void Abort(IOException abortReason, ConcurrentPipeWriter.FlushCheckpoint? reset = null)
     {
-        var (oldState, newState) = ApplyCompletionFlag(StreamCompletionFlags.Aborted);
+        var (oldState, newState) = ApplyCompletionFlag(StreamCompletionFlags.Aborted, reset);
 
         if (oldState == newState)
         {
@@ -596,7 +596,7 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
     internal void ResetAndAbort(ConnectionAbortedException abortReason, Http2ErrorCode error)
     {
         // Future incoming frames will drain for a default grace period to avoid destabilizing the connection.
-        var (oldState, newState) = ApplyCompletionFlag(StreamCompletionFlags.Aborted, sendsReset: true);
+        var (oldState, newState) = ApplyCompletionFlag(StreamCompletionFlags.Aborted, new ConcurrentPipeWriter.FlushCheckpoint());
 
         if (oldState == newState)
         {
@@ -658,17 +658,17 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
             minimumSegmentSize: _context.MemoryPool.GetMinimumSegmentSize()
         ));
 
-    private (StreamCompletionFlags OldState, StreamCompletionFlags NewState) ApplyCompletionFlag(StreamCompletionFlags completionState, bool sendsReset = false)
+    private (StreamCompletionFlags OldState, StreamCompletionFlags NewState) ApplyCompletionFlag(StreamCompletionFlags completionState, ConcurrentPipeWriter.FlushCheckpoint? reset = null)
     {
         lock (_completionLock)
         {
             var oldCompletionState = _completionState;
             _completionState |= completionState;
-            if (sendsReset && oldCompletionState != _completionState)
+            if (reset is not null && oldCompletionState != _completionState)
             {
                 // Publish the winning reset together with the abort flag. A timeout
                 // racing with normal completion must wait for that same NO_ERROR write.
-                ResetFlush = new ConcurrentPipeWriter.FlushCheckpoint();
+                ResetFlush = reset;
             }
 
             return (oldCompletionState, _completionState);

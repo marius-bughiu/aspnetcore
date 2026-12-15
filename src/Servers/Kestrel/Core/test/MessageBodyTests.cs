@@ -212,6 +212,120 @@ public class MessageBodyTests : LoggedTest
         ((Http3OutputProducer)next.Output).Complete();
     }
 
+    [Fact]
+    public async Task HttpRequestStreamHoldsBodyUntilCopiedBytesAreAdvanced()
+    {
+        var (protocol, body, request) = CreateHttp3RequestStream();
+        await protocol.RequestBodyPipe.Writer.WriteAsync(new byte[] { 1, 2 });
+        using var destination = new DelayedReadDestination();
+        var read = Task.Run(async () => await request.ReadAsync(destination.Destination));
+        try
+        {
+            await destination.CopyStarted.Task.DefaultTimeout();
+            Assert.True(protocol.HasPendingRead);
+            Assert.False(read.IsCompleted);
+        }
+        finally
+        {
+            destination.Resume();
+            await read.DefaultTimeout();
+        }
+
+        Assert.Equal(1, await read);
+        Assert.Equal(1, destination.CopiedByte);
+        Assert.False(protocol.HasPendingRead);
+        var remaining = new byte[1];
+        Assert.Equal(1, await request.ReadAsync(remaining.AsMemory()));
+        Assert.Equal(2, remaining[0]);
+        await protocol.RequestBodyPipe.Writer.CompleteAsync();
+        await body.StopAsync();
+    }
+
+    [Fact]
+    public async Task HttpRequestStreamCopyToHoldsBodyUntilDestinationWriteCompletes()
+    {
+        var (protocol, body, request) = CreateHttp3RequestStream();
+        await protocol.RequestBodyPipe.Writer.WriteAsync(new byte[] { 1 });
+        await protocol.RequestBodyPipe.Writer.CompleteAsync();
+        using var destination = new DelayedWriteStream();
+        var copy = request.CopyToAsync(destination);
+        try
+        {
+            await destination.WriteStarted.Task.DefaultTimeout();
+            Assert.True(protocol.HasPendingRead);
+            Assert.False(copy.IsCompleted);
+        }
+        finally
+        {
+            destination.Resume.TrySetResult();
+            await copy.DefaultTimeout();
+        }
+
+        Assert.Equal(new byte[] { 1 }, destination.ToArray());
+        Assert.False(protocol.HasPendingRead);
+        await body.StopAsync();
+    }
+
+    private static (TestHttp3Stream, MessageBody, HttpRequestStream) CreateHttp3RequestStream()
+    {
+        var features = new FeatureCollection();
+        features.Set(Mock.Of<IStreamIdFeature>());
+        features.Set(Mock.Of<IProtocolErrorCodeFeature>());
+        features.Set(Mock.Of<IStreamAbortFeature>());
+        features.Set(Mock.Of<IStreamClosedFeature>());
+        features.Set(Mock.Of<IConnectionMetricsContextFeature>());
+        var context = TestContextFactory.CreateHttp3StreamContext(
+            transport: DuplexPipe.CreateConnectionPair(new PipeOptions(), new PipeOptions()).Application,
+            connectionFeatures: features, timeoutControl: Mock.Of<ITimeoutControl>());
+        var protocol = new TestHttp3Stream();
+        protocol.Initialize(context);
+        protocol.MinRequestBodyDataRate = null;
+        protocol.HttpResponseControl = Mock.Of<IHttpResponseControl>();
+        var body = protocol.CreateBody();
+        var reader = new HttpRequestPipeReader();
+        reader.StartAcceptingReads(body);
+        return (protocol, body, new HttpRequestStream(Mock.Of<IHttpBodyControlFeature>(), reader));
+    }
+
+    private sealed class DelayedReadDestination : MemoryManager<byte>
+    {
+        private readonly byte[] _bytes = new byte[1];
+        private readonly ManualResetEventSlim _resume = new();
+        public TaskCompletionSource CopyStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Memory<byte> Destination => CreateMemory(_bytes.Length);
+        public byte CopiedByte => _bytes[0];
+
+        public void Resume() => _resume.Set();
+
+        public override Span<byte> GetSpan()
+        {
+            CopyStarted.TrySetResult();
+            if (!_resume.Wait(TestConstants.DefaultTimeout))
+            {
+                throw new TimeoutException();
+            }
+
+            return _bytes;
+        }
+
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+        public override void Unpin() { }
+        protected override void Dispose(bool disposing) => _resume.Dispose();
+    }
+
+    private sealed class DelayedWriteStream : MemoryStream
+    {
+        public TaskCompletionSource WriteStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            WriteStarted.TrySetResult();
+            await Resume.Task;
+            await base.WriteAsync(buffer, cancellationToken);
+        }
+    }
+
     private sealed class TestHttp3Stream : Http3Stream
     {
         public MessageBody CreateBody() => CreateMessageBody();

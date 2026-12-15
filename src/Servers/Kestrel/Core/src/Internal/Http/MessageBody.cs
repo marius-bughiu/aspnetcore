@@ -23,11 +23,11 @@ internal abstract class MessageBody
     private bool _stopped;
     private int _pendingReads;
 
-    // Stream pooling must account for the entire asynchronous read, including a pending 100-continue.
+    // Stream pooling must account for the entire asynchronous read, from a pending 100-continue through copying and advancing its buffer.
     internal bool HasPendingRead => Volatile.Read(ref _pendingReads) != 0;
 
-    protected void BeginRead() => Interlocked.Increment(ref _pendingReads);
-    protected void EndRead() => Interlocked.Decrement(ref _pendingReads);
+    internal void BeginRead() => Interlocked.Increment(ref _pendingReads);
+    internal void EndRead() => Interlocked.Decrement(ref _pendingReads);
 
     private bool _timingEnabled;
     private bool _backpressure;

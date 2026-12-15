@@ -4,6 +4,8 @@
 using System.IO.Pipelines;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http2;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http3;
 
 namespace Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http;
 
@@ -12,6 +14,7 @@ namespace Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http;
 /// </summary>
 internal sealed class HttpRequestPipeReader : PipeReader
 {
+    private readonly object _readLifetimeLock = new();
     private MessageBody? _body;
     private HttpStreamState _state;
     private ExceptionDispatchInfo? _error;
@@ -70,13 +73,34 @@ internal sealed class HttpRequestPipeReader : PipeReader
         return _body!.TryRead(out result);
     }
 
+    internal MessageBody? BeginStreamRead(CancellationToken cancellationToken)
+    {
+        lock (_readLifetimeLock)
+        {
+            ValidateState(cancellationToken);
+            // The public Stream still holds the ReadResult while it copies the data and advances the reader.
+            // Acquire the body before StopAcceptingReads can detach it and allow its protocol stream to be pooled.
+            var body = _body;
+            if (body is Http2MessageBody or Http3MessageBody)
+            {
+                body.BeginRead();
+                return body;
+            }
+
+            return null;
+        }
+    }
+
     public void StartAcceptingReads(MessageBody body)
     {
-        // Only start if not aborted
-        if (_state == HttpStreamState.Closed)
+        lock (_readLifetimeLock)
         {
-            _state = HttpStreamState.Open;
-            _body = body;
+            // Only start if not aborted
+            if (_state == HttpStreamState.Closed)
+            {
+                _body = body;
+                _state = HttpStreamState.Open;
+            }
         }
     }
 
@@ -84,8 +108,11 @@ internal sealed class HttpRequestPipeReader : PipeReader
     {
         // Can't use dispose (or close) as can be disposed too early by user code
         // As exampled in EngineTests.ZeroContentLengthNotSetAutomaticallyForCertainStatusCodes
-        _state = HttpStreamState.Closed;
-        _body = null;
+        lock (_readLifetimeLock)
+        {
+            _state = HttpStreamState.Closed;
+            _body = null;
+        }
     }
 
     public void Abort(Exception? error = null)

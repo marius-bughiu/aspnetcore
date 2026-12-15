@@ -113,41 +113,49 @@ internal sealed class HttpRequestStream : Stream
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<int> ReadAsyncInternal(Memory<byte> destination, CancellationToken cancellationToken)
     {
-        while (true)
+        var body = _pipeReader.BeginStreamRead(cancellationToken);
+        try
         {
-            var result = await _pipeReader.ReadAsync(cancellationToken);
-
-            if (result.IsCanceled)
+            while (true)
             {
-                throw new OperationCanceledException("The read was canceled");
-            }
+                var result = await _pipeReader.ReadAsync(cancellationToken);
 
-            var buffer = result.Buffer;
-            var length = buffer.Length;
-
-            var consumed = buffer.End;
-            try
-            {
-                if (length != 0)
+                if (result.IsCanceled)
                 {
-                    var actual = (int)Math.Min(length, destination.Length);
-
-                    var slice = actual == length ? buffer : buffer.Slice(0, actual);
-                    consumed = slice.End;
-                    slice.CopyTo(destination.Span);
-
-                    return actual;
+                    throw new OperationCanceledException("The read was canceled");
                 }
 
-                if (result.IsCompleted)
+                var buffer = result.Buffer;
+                var length = buffer.Length;
+
+                var consumed = buffer.End;
+                try
                 {
-                    return 0;
+                    if (length != 0)
+                    {
+                        var actual = (int)Math.Min(length, destination.Length);
+
+                        var slice = actual == length ? buffer : buffer.Slice(0, actual);
+                        consumed = slice.End;
+                        slice.CopyTo(destination.Span);
+
+                        return actual;
+                    }
+
+                    if (result.IsCompleted)
+                    {
+                        return 0;
+                    }
+                }
+                finally
+                {
+                    _pipeReader.AdvanceTo(consumed);
                 }
             }
-            finally
-            {
-                _pipeReader.AdvanceTo(consumed);
-            }
+        }
+        finally
+        {
+            body?.EndRead();
         }
     }
 
@@ -157,6 +165,19 @@ internal sealed class HttpRequestStream : Stream
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bufferSize);
 
-        return _pipeReader.CopyToAsync(destination, cancellationToken);
+        return CopyToAsyncInternal(destination, cancellationToken);
+    }
+
+    private async Task CopyToAsyncInternal(Stream destination, CancellationToken cancellationToken)
+    {
+        var body = _pipeReader.BeginStreamRead(cancellationToken);
+        try
+        {
+            await _pipeReader.CopyToAsync(destination, cancellationToken);
+        }
+        finally
+        {
+            body?.EndRead();
+        }
     }
 }

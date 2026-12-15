@@ -91,6 +91,105 @@ public class Http2TimeoutTests : Http2TestBase
         await StopConnectionAsync(expectedLastStreamId: 3, ignoreNonGoAwayFrames: false);
     }
 
+    [Fact]
+    public async Task TimeoutCollectionKeepsBlockedResetAfterStreamRemoval()
+    {
+        var limits = _serviceContext.ServerOptions.Limits;
+        limits.MinResponseDataRate = null;
+        limits.MaxResponseBufferSize = 0;
+        await InitializeConnectionAsync(context => Task.CompletedTask);
+        await StartStreamAsync(1, _postRequestHeaders, endStream: false);
+        var headers = await ReceiveFrameAsync();
+        Assert.Equal(Http2FrameType.HEADERS, headers.Type);
+        await WaitForStreamAsync(1).DefaultTimeout();
+        var output = await _pair.Application.Input.ReadAsync().AsTask().DefaultTimeout();
+        try
+        {
+            Assert.Equal(13L, output.Buffer.Length);
+            var checkpoint = _connection._streams[1].ResetFlush;
+            Assert.NotNull(checkpoint);
+            Assert.False(checkpoint.Flushed);
+            // The NO_ERROR frame was already queued before timeout collection. Removal
+            // must publish its checkpoint after the new deadline is registered.
+            var registration = Assert.Single(_connection.CollectTimeoutResets(() =>
+            {
+                Assert.True(Monitor.IsEntered(_connection._resetDeadlineLock));
+                return new long[] { 1 };
+            }));
+            Assert.Null(registration.Reset.Flush);
+            await SendRstStreamAsync(1);
+            using var timeout = new CancellationTokenSource(TestConstants.DefaultTimeout);
+            while (true)
+            {
+                TriggerTick();
+                lock (_connection._streamLifetimeLock)
+                {
+                    if (!_connection._streams.ContainsKey(1))
+                    {
+                        break;
+                    }
+                }
+                await Task.Delay(1, timeout.Token);
+            }
+            Assert.Same(checkpoint, registration.Reset.Flush);
+            _connection.ResetTimedOutStream(1, registration.Reset);
+            AdvanceTime(Constants.RequestBodyDrainTimeout);
+            Assert.True(_connection.AbortQueued);
+            await _transportAbortObserved.Task.DefaultTimeout();
+        }
+        finally
+        {
+            _pair.Application.Input.AdvanceTo(output.Buffer.End);
+            _pair.Application.Input.Complete();
+        }
+
+        await _connectionTask.DefaultTimeout();
+    }
+
+    [Fact]
+    public async Task ConnectionResetBeforeTimeoutWorkerTracksItsOwnFlush()
+    {
+        var limits = _serviceContext.ServerOptions.Limits;
+        limits.MinResponseDataRate = null;
+        limits.MaxResponseBufferSize = 0;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await InitializeConnectionAsync(context =>
+        {
+            started.SetResult();
+            return finish.Task;
+        });
+        await StartStreamAsync(1, _postRequestHeaders, endStream: false);
+        await started.Task.DefaultTimeout();
+
+        var reset = _connection.RegisterTimeoutReset(1);
+        Assert.NotNull(reset);
+        var write = _connection.WriteStreamErrorAsync(1, new IOException("Test stream closed."), Http2ErrorCode.PROTOCOL_ERROR);
+        var output = await _pair.Application.Input.ReadAsync().AsTask().DefaultTimeout();
+        try
+        {
+            Assert.Equal(13L, output.Buffer.Length);
+            Assert.False(write.IsCompleted);
+            Assert.NotNull(reset.Flush);
+            Assert.Same(_connection._streams[1].ResetFlush, reset.Flush);
+            _connection.ResetTimedOutStream(1, reset);
+            AdvanceTime(Constants.RequestBodyDrainTimeout - Heartbeat.Interval);
+            Assert.False(_connection.AbortQueued);
+            AdvanceTime(Heartbeat.Interval);
+            Assert.True(_connection.AbortQueued);
+            await _transportAbortObserved.Task.DefaultTimeout();
+        }
+        finally
+        {
+            finish.TrySetResult();
+            _pair.Application.Input.AdvanceTo(output.Buffer.End);
+            _pair.Application.Input.Complete();
+        }
+
+        await write.AsTask().DefaultTimeout();
+        await _connectionTask.DefaultTimeout();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -201,7 +300,7 @@ public class Http2TimeoutTests : Http2TestBase
             await entered.Task.DefaultTimeout();
             await Task.Run(() =>
             {
-                _connection.ProcessReadDataRateTimeouts(new long[] { 1 });
+                _connection.ProcessReadDataRateTimeouts(() => new long[] { 1 });
                 AdvanceTime(Constants.RequestBodyDrainTimeout - Heartbeat.Interval);
                 Assert.False(_connection.AbortQueued);
                 AdvanceTime(Heartbeat.Interval);
@@ -257,7 +356,7 @@ public class Http2TimeoutTests : Http2TestBase
             }
         }
 
-        _connection.ProcessReadDataRateTimeouts(new long[] { 1 });
+        _connection.ProcessReadDataRateTimeouts(() => new long[] { 1 });
         var output = await _pair.Application.Input.ReadAsync().AsTask().DefaultTimeout();
         try
         {
@@ -311,7 +410,7 @@ public class Http2TimeoutTests : Http2TestBase
         try
         {
             Assert.False(output.Buffer.IsEmpty);
-            _connection.ProcessReadDataRateTimeouts(new long[] { 3 });
+            _connection.ProcessReadDataRateTimeouts(() => new long[] { 3 });
             AdvanceTime(Constants.RequestBodyDrainTimeout - Heartbeat.Interval);
             Assert.False(_connection.AbortQueued);
             AdvanceTime(Heartbeat.Interval);
@@ -406,7 +505,7 @@ public class Http2TimeoutTests : Http2TestBase
         await bothStarted.Task.DefaultTimeout();
         try
         {
-            _connection.ProcessReadDataRateTimeouts(new long[] { 1 });
+            _connection.ProcessReadDataRateTimeouts(() => new long[] { 1 });
             await WaitForStreamErrorAsync(1, Http2ErrorCode.INTERNAL_ERROR, expectedErrorMessage: null);
             AdvanceTime(Constants.RequestBodyDrainTimeout + Heartbeat.Interval);
             Assert.False(_connection.AbortQueued);
