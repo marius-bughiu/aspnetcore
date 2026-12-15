@@ -105,6 +105,9 @@ public class CollectionModelBinderTest
 
         var collection = Assert.IsAssignableFrom<IList<int>>(context.Result.Model);
         Assert.Equal(new[] { 20, 10 }, collection.ToArray());
+
+        var strategy = Assert.IsType<ExplicitIndexCollectionValidationStrategy>(context.ValidationState[collection].Strategy);
+        Assert.Equal(new[] { "second", "first" }, strategy.ElementKeys);
     }
 
     [Theory]

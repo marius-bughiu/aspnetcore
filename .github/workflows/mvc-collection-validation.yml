@@ -50,13 +50,13 @@ jobs:
           YARN_IGNORE_ENGINES: 'true'
         run: |
           dotnet test src/Mvc/test/Mvc.IntegrationTests/Microsoft.AspNetCore.Mvc.IntegrationTests.csproj \
-            --filter 'FullyQualifiedName~CollectionModelBinder_KeepsAddressValidationWithItsExplicitIndex' --results-directory "$RUNNER_TEMP/results-2" \
+            --filter 'FullyQualifiedName~CollectionModelBinder_KeepsAddressValidationWithItsExplicitIndex|FullyQualifiedName~CollectionModelBinder_ValidatesBothAddressesAfterNormalizingTheirIndexes' --results-directory "$RUNNER_TEMP/results-2" \
             --logger 'trx;LogFileName=focused.trx' -m:3 --nologo
           python3 - "$RUNNER_TEMP/results-2/focused.trx" <<'PYTHON'
           import sys
           import xml.etree.ElementTree as ET
           results = ET.parse(sys.argv[1]).findall(".//{*}UnitTestResult")
-          expected = {"CollectionModelBinder_KeepsAddressValidationWithItsExplicitIndex"}
+          expected = {"CollectionModelBinder_KeepsAddressValidationWithItsExplicitIndex", "CollectionModelBinder_ValidatesBothAddressesAfterNormalizingTheirIndexes"}
           assert len(results) == len(expected), [result.attrib for result in results]
           assert {result.get("testName").rsplit(".", 1)[-1] for result in results} == expected
           for result in results:
