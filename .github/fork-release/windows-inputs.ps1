@@ -81,6 +81,7 @@ if ($Target -eq 'Framework') {
     Copy-Item LICENSE.txt,THIRD-PARTY-NOTICES.txt "$stageLayout/licenses/aspnetcore"
     [IO.Compression.ZipFile]::CreateFromDirectory($stageLayout, "$stage/aspnetcore-runtime-$version-win-x64.zip")
     Copy-Item (Find-Product $packDir "Microsoft.AspNetCore.App.Ref.$version.nupkg") $stage
+    & "$PSScriptRoot/test-package-identities.ps1" -PackageDirectory $stage -Version $version -TargetingPackOnly
 } else {
     $wix = 'src/Installers/Windows'
     foreach ($project in 'TargetingPack/TargetingPack.wixproj','SharedFrameworkLib/SharedFrameworkLib.wixproj') {

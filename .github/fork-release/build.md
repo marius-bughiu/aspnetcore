@@ -14,4 +14,4 @@ bash .github/fork-release/build.sh
 
 Package and shared-framework versions come from `eng/Versions.props`. The branch stabilizes shipping package versions. The separately pinned base runtime dependency has its own version. Update the product version in source when preparing a new servicing release. Git tags label the resulting artifacts.
 
-The three public standalone packages retain the baseline 8.0.34.0 managed assembly identity; the shared framework uses 8.0.0.0. The archive and package versions follow the servicing train. The build checks the name, version and public key token in each public package for every supported target framework.
+The four targeting-pack analyzers and three public standalone packages retain the baseline 8.0.34.0 managed assembly identity; the shared framework uses 8.0.0.0. The archive and package versions follow the servicing train. The build checks the name, version and public key token in the targeting-pack analyzers and each public package for every supported target framework.
