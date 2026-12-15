@@ -16,6 +16,7 @@ internal sealed class HttpRequestPipeReader : PipeReader
 {
     private readonly object _readLifetimeLock = new();
     private MessageBody? _body;
+    private MessageBody? _resultOwner;
     private HttpStreamState _state;
     private ExceptionDispatchInfo? _error;
 
@@ -24,71 +25,179 @@ internal sealed class HttpRequestPipeReader : PipeReader
         _state = HttpStreamState.Closed;
     }
 
-    public override void AdvanceTo(SequencePosition consumed)
-    {
-        ValidateState();
-
-        _body!.AdvanceTo(consumed);
-    }
+    public override void AdvanceTo(SequencePosition consumed) => AdvanceTo(consumed, consumed);
 
     public override void AdvanceTo(SequencePosition consumed, SequencePosition examined)
     {
-        ValidateState();
-
-        _body!.AdvanceTo(consumed, examined);
+        var resultOwner = Interlocked.Exchange(ref _resultOwner, null);
+        try
+        {
+            using var operation = AcquireRead();
+            try
+            {
+                (resultOwner ?? operation.Body).AdvanceTo(consumed, examined);
+            }
+            catch
+            {
+                // Invalid positions leave the result outstanding. Restore its ownership for a valid retry.
+                if (resultOwner is not null && Interlocked.CompareExchange(ref _resultOwner, resultOwner, null) is null)
+                {
+                    resultOwner = null;
+                }
+                throw;
+            }
+        }
+        finally
+        {
+            resultOwner?.EndRead();
+        }
     }
 
     public override void CancelPendingRead()
     {
-        ValidateState();
-
-        _body!.CancelPendingRead();
+        using var operation = AcquireRead();
+        operation.Body.CancelPendingRead();
     }
 
     public override void Complete(Exception? exception = null)
     {
-        ValidateState();
-
-        _body!.Complete(exception);
+        var resultOwner = Interlocked.Exchange(ref _resultOwner, null);
+        try
+        {
+            using var operation = AcquireRead();
+            (resultOwner ?? operation.Body).Complete(exception);
+        }
+        finally
+        {
+            resultOwner?.EndRead();
+        }
     }
 
-    public override ValueTask CompleteAsync(Exception? exception = null)
+    public override async ValueTask CompleteAsync(Exception? exception = null)
     {
-        ValidateState();
-
-        return _body!.CompleteAsync(exception);
+        var resultOwner = Interlocked.Exchange(ref _resultOwner, null);
+        try
+        {
+            using var operation = AcquireRead();
+            await (resultOwner ?? operation.Body).CompleteAsync(exception);
+        }
+        finally
+        {
+            resultOwner?.EndRead();
+        }
     }
 
     public override ValueTask<ReadResult> ReadAsync(CancellationToken cancellationToken = default)
     {
-        ValidateState(cancellationToken);
+        var operation = AcquireRead(cancellationToken);
+        if (operation.Owner is null)
+        {
+            return operation.Body.ReadAsync(cancellationToken);
+        }
 
-        return _body!.ReadAsync(cancellationToken);
+        return ReadAndRetainResultAsync(operation.Owner, cancellationToken);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<ReadResult> ReadAndRetainResultAsync(MessageBody owner, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await owner.ReadAsync(cancellationToken);
+            RetainResult(owner);
+            return result;
+        }
+        catch
+        {
+            owner.EndRead();
+            throw;
+        }
     }
 
     public override bool TryRead(out ReadResult result)
     {
-        ValidateState();
+        var operation = AcquireRead();
+        try
+        {
+            if (operation.Body.TryRead(out result))
+            {
+                RetainResult(operation.Owner);
+                return true;
+            }
+        }
+        catch
+        {
+            operation.Dispose();
+            throw;
+        }
 
-        return _body!.TryRead(out result);
+        operation.Dispose();
+        return false;
     }
 
-    internal MessageBody? BeginStreamRead(CancellationToken cancellationToken)
+    private void RetainResult(MessageBody? owner)
+    {
+        if (owner is not null)
+        {
+            // Transfer this operation's ownership to the returned buffer until AdvanceTo or Complete.
+            // A subsequent successful read may supersede a canceled or completed result.
+            Interlocked.Exchange(ref _resultOwner, owner)?.EndRead();
+        }
+    }
+
+    protected override async ValueTask<ReadResult> ReadAtLeastAsyncCore(int minimumSize, CancellationToken cancellationToken)
+    {
+        using var operation = AcquireRead(cancellationToken);
+        return await base.ReadAtLeastAsyncCore(minimumSize, cancellationToken);
+    }
+
+    public override Task CopyToAsync(Stream destination, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        return cancellationToken.IsCancellationRequested
+            ? Task.FromCanceled(cancellationToken)
+            : CopyToStreamAsync(destination, cancellationToken);
+    }
+
+    private async Task CopyToStreamAsync(Stream destination, CancellationToken cancellationToken)
+    {
+        using var operation = AcquireRead(cancellationToken);
+        await base.CopyToAsync(destination, cancellationToken);
+    }
+
+    public override Task CopyToAsync(PipeWriter destination, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        return cancellationToken.IsCancellationRequested
+            ? Task.FromCanceled(cancellationToken)
+            : CopyToPipeAsync(destination, cancellationToken);
+    }
+
+    private async Task CopyToPipeAsync(PipeWriter destination, CancellationToken cancellationToken)
+    {
+        using var operation = AcquireRead(cancellationToken);
+        await base.CopyToAsync(destination, cancellationToken);
+    }
+
+    internal ReadOperation AcquireRead(CancellationToken cancellationToken = default)
     {
         lock (_readLifetimeLock)
         {
             ValidateState(cancellationToken);
-            // The public Stream still holds the ReadResult while it copies the data and advances the reader.
-            // Acquire the body before StopAcceptingReads can detach it and allow its protocol stream to be pooled.
-            var body = _body;
-            if (body is Http2MessageBody or Http3MessageBody)
-            {
-                body.BeginRead();
-                return body;
-            }
-
-            return null;
+            // Capture and pin the same body before shutdown can detach it. Invoke the body outside
+            // this lock because its protocol or pipe callbacks can synchronously reenter shutdown.
+            var body = _body!;
+            var owner = body is Http2MessageBody or Http3MessageBody ? body : null;
+            owner?.BeginRead();
+            return new ReadOperation(body, owner);
         }
+    }
+
+    internal readonly struct ReadOperation(MessageBody body, MessageBody? owner) : IDisposable
+    {
+        public MessageBody Body { get; } = body;
+        public MessageBody? Owner { get; } = owner;
+        public void Dispose() => Owner?.EndRead();
     }
 
     public void StartAcceptingReads(MessageBody body)
@@ -134,7 +243,7 @@ internal sealed class HttpRequestPipeReader : PipeReader
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ValidateState(CancellationToken cancellationToken = default)
+    internal void ValidateState(CancellationToken cancellationToken = default)
     {
         switch (_state)
         {

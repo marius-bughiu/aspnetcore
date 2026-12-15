@@ -147,6 +147,55 @@ public class Http2TimeoutTests : Http2TestBase
     }
 
     [Fact]
+    public async Task LaterStreamErrorDoesNotReplaceFlushedReset()
+    {
+        var limits = _serviceContext.ServerOptions.Limits;
+        limits.MinResponseDataRate = null;
+        limits.MaxResponseBufferSize = 0;
+        await InitializeConnectionAsync(context => Task.CompletedTask);
+        await StartStreamAsync(1, _postRequestHeaders, endStream: false);
+        var headers = await ReceiveFrameAsync();
+        Assert.Equal(Http2FrameType.HEADERS, headers.Type);
+        await WaitForStreamAsync(1).DefaultTimeout();
+        var original = await ReceiveFrameAsync();
+        Assert.Equal(Http2FrameType.RST_STREAM, original.Type);
+        var checkpoint = _connection._streams[1].ResetFlush;
+        Assert.NotNull(checkpoint);
+        using var timeout = new CancellationTokenSource(TestConstants.DefaultTimeout);
+        while (!checkpoint.Flushed)
+        {
+            await Task.Delay(1, timeout.Token);
+        }
+
+        // Register after the original NO_ERROR has flushed and hold the later write
+        // past the deadline. The timeout must follow only the original reset.
+        var reset = _connection.RegisterTimeoutReset(1);
+        Assert.NotNull(reset);
+        var write = _connection.WriteStreamErrorAsync(1, new IOException("Test stream closed."), Http2ErrorCode.PROTOCOL_ERROR);
+        var output = await _pair.Application.Input.ReadAsync().AsTask().DefaultTimeout();
+        try
+        {
+            Assert.Equal(13L, output.Buffer.Length);
+            Assert.False(write.IsCompleted);
+            Assert.Same(checkpoint, reset.Flush);
+            _connection.ResetTimedOutStream(1, reset);
+            AdvanceTime(Constants.RequestBodyDrainTimeout);
+            Assert.False(_connection.AbortQueued);
+        }
+        finally
+        {
+            _pair.Application.Input.AdvanceTo(output.Buffer.End);
+        }
+
+        await write.AsTask().DefaultTimeout();
+        await StartStreamAsync(3, _browserRequestHeaders, endStream: true);
+        var next = await ReceiveFrameAsync();
+        Assert.Equal(Http2FrameType.HEADERS, next.Type);
+        Assert.Equal(3, next.StreamId);
+        await StopConnectionAsync(expectedLastStreamId: 3, ignoreNonGoAwayFrames: false);
+    }
+
+    [Fact]
     public async Task ConnectionResetBeforeTimeoutWorkerTracksItsOwnFlush()
     {
         var limits = _serviceContext.ServerOptions.Limits;

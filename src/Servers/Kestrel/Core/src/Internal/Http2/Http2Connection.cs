@@ -1418,17 +1418,27 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
 
     internal ValueTask<FlushResult> WriteStreamErrorAsync(int streamId, IOException error, Http2ErrorCode errorCode)
     {
-        // A protocol error writes directly to the connection rather than the producer.
-        // Publish its own checkpoint before a timeout can observe the aborted stream.
-        var flush = new ConcurrentPipeWriter.FlushCheckpoint();
-        TrackResetFlush(streamId, flush);
+        ConcurrentPipeWriter.FlushCheckpoint? directFlush = null;
         if (_streams.TryGetValue(streamId, out var stream))
         {
             stream.DecrementActiveClientStreamCount();
-            stream.Abort(error, flush);
+            var candidate = new ConcurrentPipeWriter.FlushCheckpoint();
+            stream.Abort(error, candidate);
+
+            // Abort publishes the winning checkpoint under the stream's completion lock.
+            // A previous reset may already have flushed before the timeout was registered.
+            // Never attach that deadline to a later, independent protocol-error write.
+            if (stream.ResetFlush is { } winner)
+            {
+                TrackResetFlush(streamId, winner);
+                if (winner == candidate)
+                {
+                    directFlush = candidate;
+                }
+            }
         }
 
-        return _frameWriter.WriteRstStreamAsync(streamId, errorCode, flush);
+        return _frameWriter.WriteRstStreamAsync(streamId, errorCode, directFlush);
     }
 
     private bool HasExpiredReadTimeoutReset(long timestamp)

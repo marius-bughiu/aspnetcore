@@ -215,7 +215,7 @@ public class MessageBodyTests : LoggedTest
     [Fact]
     public async Task HttpRequestStreamHoldsBodyUntilCopiedBytesAreAdvanced()
     {
-        var (protocol, body, request) = CreateHttp3RequestStream();
+        var (protocol, body, request, _) = CreateHttp3RequestStream();
         await protocol.RequestBodyPipe.Writer.WriteAsync(new byte[] { 1, 2 });
         using var destination = new DelayedReadDestination();
         var read = Task.Run(async () => await request.ReadAsync(destination.Destination));
@@ -244,7 +244,7 @@ public class MessageBodyTests : LoggedTest
     [Fact]
     public async Task HttpRequestStreamCopyToHoldsBodyUntilDestinationWriteCompletes()
     {
-        var (protocol, body, request) = CreateHttp3RequestStream();
+        var (protocol, body, request, _) = CreateHttp3RequestStream();
         await protocol.RequestBodyPipe.Writer.WriteAsync(new byte[] { 1 });
         await protocol.RequestBodyPipe.Writer.CompleteAsync();
         using var destination = new DelayedWriteStream();
@@ -266,7 +266,142 @@ public class MessageBodyTests : LoggedTest
         await body.StopAsync();
     }
 
-    private static (TestHttp3Stream, MessageBody, HttpRequestStream) CreateHttp3RequestStream()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BodyReaderCopyHoldsBodyThroughDestinationWrite(bool toPipe)
+    {
+        var (protocol, body, _, reader) = CreateHttp3RequestStream();
+        await protocol.RequestBodyPipe.Writer.WriteAsync(new byte[] { 1, 2 });
+        await protocol.RequestBodyPipe.Writer.CompleteAsync();
+        using var destination = new DelayedWriteStream();
+        var writer = PipeWriter.Create(destination, new StreamPipeWriterOptions(leaveOpen: true));
+        var copy = toPipe ? reader.CopyToAsync(writer) : reader.CopyToAsync(destination);
+        try
+        {
+            await destination.WriteStarted.Task.DefaultTimeout();
+            Assert.True(protocol.HasPendingRead);
+            Assert.False(copy.IsCompleted);
+        }
+        finally
+        {
+            destination.Resume.TrySetResult();
+            await copy.DefaultTimeout();
+            await writer.CompleteAsync();
+        }
+
+        Assert.Equal(new byte[] { 1, 2 }, destination.ToArray());
+        Assert.False(protocol.HasPendingRead);
+        await body.StopAsync();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task BodyReaderRetainsReturnedBufferUntilAdvanceOrComplete(bool tryRead, bool complete)
+    {
+        var (protocol, body, _, reader) = CreateHttp3RequestStream();
+        Assert.False(reader.TryRead(out _));
+        Assert.False(protocol.HasPendingRead);
+        await protocol.RequestBodyPipe.Writer.WriteAsync(new byte[] { 1 });
+
+        ReadResult result;
+        if (tryRead)
+        {
+            Assert.True(reader.TryRead(out result));
+        }
+        else
+        {
+            result = await reader.ReadAsync();
+        }
+
+        Assert.Equal(new byte[] { 1 }, result.Buffer.ToArray());
+        Assert.True(protocol.HasPendingRead);
+        if (complete)
+        {
+            if (tryRead)
+            {
+                reader.Complete();
+            }
+            else
+            {
+                await reader.CompleteAsync();
+            }
+        }
+        else if (tryRead)
+        {
+            reader.AdvanceTo(result.Buffer.End);
+        }
+        else
+        {
+            reader.AdvanceTo(result.Buffer.End, result.Buffer.End);
+        }
+
+        Assert.False(protocol.HasPendingRead);
+        await protocol.RequestBodyPipe.Writer.CompleteAsync();
+        await body.StopAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BodyReaderPinsBodyBeforeProtocolCallbackCanDetachReader(bool tryRead)
+    {
+        var protocol = new TestHttp2Stream();
+        protocol.Initialize(TestContextFactory.CreateHttp2StreamContext(streamId: 1, timeoutControl: Mock.Of<ITimeoutControl>()));
+        protocol.MinRequestBodyDataRate = null;
+        var body = protocol.CreateBody();
+        var reader = new HttpRequestPipeReader();
+        reader.StartAcceptingReads(body);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource();
+        var response = new Mock<IHttpResponseControl>();
+        response.Setup(c => c.ProduceContinueAsync()).Returns(() =>
+        {
+            entered.TrySetResult();
+            if (!release.Wait(TestConstants.DefaultTimeout))
+            {
+                throw new TimeoutException();
+            }
+            return default(ValueTask<FlushResult>);
+        });
+        protocol.HttpResponseControl = response.Object;
+
+        var read = Task.Run(async () =>
+        {
+            if (tryRead)
+            {
+                Assert.False(reader.TryRead(out _));
+            }
+            else
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reader.ReadAsync(cancellation.Token).AsTask());
+            }
+        });
+        try
+        {
+            await entered.Task.DefaultTimeout();
+            // The body callback is still on the stack. Shutdown must acquire the reader lock independently.
+            await Task.Run(reader.StopAcceptingReads).DefaultTimeout();
+            Assert.True(body.HasPendingRead);
+            Assert.Throws<ObjectDisposedException>(() => reader.TryRead(out _));
+        }
+        finally
+        {
+            cancellation.Cancel();
+            release.Set();
+            await read.DefaultTimeout();
+        }
+
+        Assert.False(body.HasPendingRead);
+        await protocol.RequestBodyPipe.Writer.CompleteAsync();
+        await body.StopAsync();
+    }
+
+    private static (TestHttp3Stream, MessageBody, HttpRequestStream, HttpRequestPipeReader) CreateHttp3RequestStream()
     {
         var features = new FeatureCollection();
         features.Set(Mock.Of<IStreamIdFeature>());
@@ -284,7 +419,7 @@ public class MessageBodyTests : LoggedTest
         var body = protocol.CreateBody();
         var reader = new HttpRequestPipeReader();
         reader.StartAcceptingReads(body);
-        return (protocol, body, new HttpRequestStream(Mock.Of<IHttpBodyControlFeature>(), reader));
+        return (protocol, body, new HttpRequestStream(Mock.Of<IHttpBodyControlFeature>(), reader), reader);
     }
 
     private sealed class DelayedReadDestination : MemoryManager<byte>
