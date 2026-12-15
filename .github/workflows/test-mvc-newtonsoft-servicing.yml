@@ -3,7 +3,12 @@ on:
   pull_request:
     branches: [release/8.0]
     paths:
-      - 'src/Mvc/Mvc.NewtonsoftJson/**'
+      - 'src/Mvc/**'
+      - 'src/Features/JsonPatch/**'
+      - 'eng/Versions.props'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Build.targets'
       - '.github/workflows/test-mvc-newtonsoft-servicing.yml'
 permissions:
   contents: read
@@ -45,6 +50,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           expected = {
+              "ReadAsync_StopsOnTheErrorThatConsumesTheReservedSlot": 2,
               "ReadAsync_StopsThePatchConvertersBufferedReader": 4,
               "ReadAsync_RecordsTheLimitMarkerWhenTheBudgetIsLowered": 1,
               "ReadAsync_StopsBeforeParentCanResumeAfterMvcExhaustsBudget": 4,
@@ -63,5 +69,5 @@ jobs:
                   raise SystemExit(f"{name}: {case.attrib['outcome']}")
               passed[name.partition("(")[0].rsplit(".", 1)[-1]] += 1
               print(f"Passed {name}")
-          if sum(passed.values()) < 99 or any(passed[key] != count for key, count in expected.items()):
+          if sum(passed.values()) < 101 or any(passed[key] != count for key, count in expected.items()):
               raise SystemExit(f"Expected {expected}, received {dict(passed)}")

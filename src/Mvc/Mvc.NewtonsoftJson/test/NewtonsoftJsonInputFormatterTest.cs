@@ -95,6 +95,29 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
     private sealed class OrderItem
     {
         public int Quantity { get; set; }
+        public int Total { get; set; }
+    }
+
+    [Theory]
+    [InlineData(MetadataPropertyHandling.Default)]
+    [InlineData(MetadataPropertyHandling.ReadAhead)]
+    public async Task ReadAsync_StopsOnTheErrorThatConsumesTheReservedSlot(MetadataPropertyHandling mode)
+    {
+        var converter = new CountingIntConverter(new FormatException());
+        var settings = new JsonSerializerSettings { MetadataPropertyHandling = mode };
+        settings.Converters.Add(converter);
+        var formatter = CreateFormatter(settings);
+        var http = GetHttpContext(Encoding.UTF8.GetBytes("""{"Quantity":1,"Total":2}"""));
+        var context = CreateInputFormatterContext(typeof(OrderItem), http);
+        context.ModelState.MaxAllowedErrors = 1;
+        Assert.False(context.ModelState.HasReachedMaxErrors);
+
+        var result = await formatter.ReadAsync(context);
+
+        Assert.True(result.HasError);
+        Assert.Equal(1, converter.Calls);
+        Assert.Equal(1, context.ModelState.ErrorCount);
+        Assert.IsType<TooManyModelErrorsException>(Assert.Single(context.ModelState[string.Empty].Errors).Exception);
     }
 
     private sealed class CountingIntConverter(Exception error) : JsonConverter<int>
@@ -127,7 +150,7 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
         settings.Converters.Add(converter);
         var formatter = CreateFormatter(settings);
         var context = CreateInputFormatterContext(typeof(int[]), GetHttpContext(Encoding.UTF8.GetBytes("[1,2]")));
-        context.ModelState.MaxAllowedErrors = 1;
+        context.ModelState.MaxAllowedErrors = 2;
 
         var actual = await Assert.ThrowsAsync<InvalidOperationException>(() => formatter.ReadAsync(context));
 
@@ -162,7 +185,7 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
         Assert.True(result.HasError);
         Assert.Equal("Existing validation error", Assert.Single(context.ModelState["previous"].Errors).ErrorMessage);
         Assert.IsType<TooManyModelErrorsException>(Assert.Single(context.ModelState[string.Empty].Errors).Exception);
-        Assert.Equal(2, errors.Count);
+        Assert.Single(errors);
     }
 
     [Fact]

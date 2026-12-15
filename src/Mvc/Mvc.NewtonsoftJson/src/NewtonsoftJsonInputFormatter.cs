@@ -332,8 +332,14 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
 
             var metadata = GetPathMetadata(context.Metadata, path);
             var modelStateException = WrapExceptionForModelState(exception);
-            context.ModelState.TryAddModelError(key, modelStateException, metadata);
+            var added = context.ModelState.TryAddModelError(key, modelStateException, metadata);
             Log.JsonInputException(_logger, exception);
+            if (!added)
+            {
+                // ModelState reserved its last slot for the limit marker on this error.
+                limitAbort = new ModelStateLimitException();
+                throw limitAbort;
+            }
 
             // Mark the error handled so deserialization continues.
             eventArgs.ErrorContext.Handled = true;
