@@ -24,6 +24,10 @@ function Invoke-Build([string] $Project, [string[]] $Options) {
 $native = 'src/Servers/IIS/AspNetCoreModuleV2'
 $bin = 'artifacts/bin'
 $config = '-p:Configuration=Release'
+# Derive Arcade’s reproducible file-version date from the checked-out source commit.
+$stamp = (git show -s --format=%cs HEAD).Replace('-', '')
+$shipping = @('-p:DotNetUseShippingVersions=true','-p:OfficialBuild=false',"-p:OfficialBuildId=$stamp.1")
+$packDir = Join-Path $env:RUNNER_TEMP 'aspnetcore-windows-local-packages'
 if ($Target -eq 'Framework') {
     Invoke-Build 'eng/tools/GenerateFiles/GenerateFiles.csproj' @('-restore','-t:GenerateDirectoryBuildFiles')
     Invoke-Build 'eng/tools/RepoTasks/RepoTasks.csproj' @('-restore',$config)
@@ -35,7 +39,7 @@ if ($Target -eq 'Framework') {
     $ancm = Join-Path $env:RUNNER_TEMP 'ancm-win-x64'
     New-Item $ancm -ItemType Directory | Out-Null
     foreach ($project in $nativeProjects.Keys) {
-        Invoke-Build "$native/$project" @('-restore',$config,'-p:Platform=x64')
+        Invoke-Build "$native/$project" (@('-restore',$config,'-p:Platform=x64') + $shipping)
         $path = Find-Product $bin $nativeProjects[$project]
         if ($path -notmatch '[\\/]x64[\\/]Release[\\/]') { throw "Wrong native architecture/configuration: $path" }
         $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
@@ -51,7 +55,7 @@ if ($Target -eq 'Framework') {
     # App.Ref references App.Runtime and the source projects comprising the shared framework.
     # Its managed build picks up the in-process handler built above.
     $ref = 'src/Framework/App.Ref/src/Microsoft.AspNetCore.App.Ref.csproj'
-    $opts = @($config,'-p:BuildNative=false','-p:UseIisNativeAssets=true','-p:BuildNodeJS=true',
+    $opts = $shipping + @($config,"-p:PackageOutputPath=$packDir",'-p:BuildNative=false','-p:UseIisNativeAssets=true','-p:BuildNodeJS=true',
               '-p:TargetArchitecture=x64','-p:TargetOsName=win',
               "-p:DotNetRuntimeDownloadPath=Runtime/$base/dotnet-runtime-$base-win-x64.zip")
     & dotnet msbuild $ref -restore -t:Build -m:2 -v:minimal @opts
@@ -76,11 +80,11 @@ if ($Target -eq 'Framework') {
     Copy-Item $fx "$stageLayout/shared/Microsoft.AspNetCore.App" -Recurse
     Copy-Item LICENSE.txt,THIRD-PARTY-NOTICES.txt "$stageLayout/licenses/aspnetcore"
     [IO.Compression.ZipFile]::CreateFromDirectory($stageLayout, "$stage/aspnetcore-runtime-$version-win-x64.zip")
-    Copy-Item (Find-Product artifacts/packages/Release/Shipping "Microsoft.AspNetCore.App.Ref.$version.nupkg") $stage
+    Copy-Item (Find-Product $packDir "Microsoft.AspNetCore.App.Ref.$version.nupkg") $stage
 } else {
     $wix = 'src/Installers/Windows'
     foreach ($project in 'TargetingPack/TargetingPack.wixproj','SharedFrameworkLib/SharedFrameworkLib.wixproj') {
-        Invoke-Build "$wix/$project" @('-restore',$config,'-p:Platform=x64','-p:TargetArchitecture=x64','-p:TargetOsName=win')
+        Invoke-Build "$wix/$project" (@('-restore',$config,'-p:Platform=x64','-p:TargetArchitecture=x64','-p:TargetOsName=win') + $shipping)
     }
     $installers = 'artifacts/installers/Release'
     foreach ($file in "aspnetcore-runtime-$version*-win-x64.msi","aspnetcore-targeting-pack-$version*-win-x64.msi","aspnetcore-runtime-internal-$version-win-x64.wixlib") {

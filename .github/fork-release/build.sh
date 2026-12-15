@@ -21,7 +21,8 @@ base=$(read_version MicrosoftNETCoreAppRuntimewinx64Version)
 # redist. Use the public stable download for the repository's pinned dependency.
 ./eng/build.sh --configuration Release --arch x64 --restore --build --pack \
     --build-managed --build-nodejs --no-build-java --no-build-installers \
-    /p:BuildMainlyReferenceProviders=true /p:SkipTestBuild=true \
+    /p:BuildMainlyReferenceProviders=true /p:SkipTestBuild=true /p:DotNetUseShippingVersions=true /p:OfficialBuild=false \
+    "/p:OfficialBuildId=$(git show -s --format=%cs HEAD | tr -d -).1" \
     "/p:DotNetRuntimeDownloadPath=Runtime/$base/dotnet-runtime-$base-linux-x64.tar.gz"
 
 # Stage the ASP.NET shared framework alone. The upstream RedistSharedFx layout
@@ -55,3 +56,5 @@ cp -- LICENSE.txt THIRD-PARTY-NOTICES.txt "$licenses/licenses/aspnetcore/"
 tar -czf "$archive" -C "$layout" "$framework" -C "$licenses" licenses/aspnetcore
 tar -tzf "$archive" > /dev/null
 cp -- "${packages[@]}" "$stage/packages/"
+
+pwsh -NoLogo -NoProfile -File .github/fork-release/test-package-identities.ps1 "$stage/packages" "$version"

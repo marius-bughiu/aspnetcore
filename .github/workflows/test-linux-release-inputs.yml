@@ -1,0 +1,39 @@
+name: Verify the Linux ASP.NET Core candidate
+on:
+  pull_request:
+    branches: [release/8.0]
+    paths:
+      - .github/fork-release/build.sh
+      - .github/fork-release/test-package-identities.ps1
+      - .github/workflows/test-linux-release-inputs.yml
+      - Directory.Build.targets
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '20'
+          package-manager-cache: false
+      - name: Build all five packs and verify their assembly identities
+        env:
+          RELEASE_STAGE: ${{ runner.temp }}/stage
+        run: |
+          mkdir "$RELEASE_STAGE"
+          bash .github/fork-release/build.sh
+      - name: Save verified candidate inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-aspnetcore-pr-inputs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/stage
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
