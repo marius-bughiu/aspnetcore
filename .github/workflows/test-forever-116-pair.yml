@@ -1,4 +1,4 @@
-name: Verify the two Linux 8.0.116 candidates
+name: Verify the two Linux 8.0.1160 candidates
 on:
   pull_request:
     branches: [release/8.0]
@@ -11,9 +11,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      ASP_SOURCE: c93c3a7518855772868c4f685d06f99062387ee2
-      ASP_LAYOUT: raw
-      RUNTIME_SOURCE: 524a57d5a5174f17a72e40058cfefd1cdf6e87ec
+      ASP_SOURCE: f2596c3c09574ff7caca3fa62179aac20153a7b5
+      ASP_PREVIEW_SOURCE: 9b27f17d45a9397907ad1545b27c25464162aef8
+      RUNTIME_SOURCE: 6668c0b45b16f04e590bbcc69c8b153b04dcc45e
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check out the tested consumer at the canonical ASP.NET source
@@ -21,29 +21,17 @@ jobs:
         with:
           ref: ${{ env.ASP_SOURCE }}
           persist-credentials: false
-          sparse-checkout: |
-            .github/fork-release
-            eng
-      - name: Check out the exact public package preparation tool
-        if: env.ASP_LAYOUT == 'raw'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: marius-bughiu/dotnet
-          ref: 957d5ca7949d65dda7d53a23f25950eb3e16905d
-          path: .fork-tools
           sparse-checkout: .github/fork-release
-          persist-credentials: false
-      - name: Verify the immutable Actions artifacts
+      - name: Verify the two immutable candidate artifacts and embedded source stamps
         env:
-          ASP_ARTIFACT: '16931490021'
-          ASP_RUN: '49646188090'
-          ASP_DIGEST: 75a9a1ddfb39423e7f751ffd66686f21fe99f005e9e7858f035db8c95c942942
-          ASP_INVENTORY: 6b679b2b0b936c06739c43ccc53641d8213d161f31090b9318e18d88da7090fd
-          RUNTIME_ARTIFACT: '16930657508'
-          RUNTIME_RUN: '49645251106'
-          RUNTIME_DIGEST: 2c5ec2e875577ba1f2bcc47397acd748f8a53881e6fda06409eff043f5fbbb5b
-          RUNTIME_ARCHIVE: a7aae4be2d2e8f235415c17b7834e0f21955d6ca29f31c6224e6276380eb6048
-          RUNTIME_MODE: interim
+          ASP_ARTIFACT: '16935288624'
+          ASP_RUN: '49661399856'
+          ASP_DIGEST: 7095214c338fc51a20635b4721f7e0d00982ba46b0c470e6c4f262010fef7c49
+          ASP_INVENTORY: 263cb66ee301eb1bc17c50f977b4dad00ff9c2637da5a7d913a2877167e20afb
+          RUNTIME_ARTIFACT: '16936761804'
+          RUNTIME_RUN: '49657838547'
+          RUNTIME_DIGEST: 098f23ebb4f73a74de34e8dd7d255334b6bb3c973f8c819ea9febe1489029b26
+          RUNTIME_ARCHIVE: 17b1bf0c48dde6c47621879f9c1ffb4d5302a99f3486b13795994620c1c473a8
         shell: bash
         run: |
           set -euo pipefail
@@ -56,28 +44,25 @@ jobs:
             echo "$digest  $RUNNER_TEMP/$repo.zip" | sha256sum --check
             unzip -q "$RUNNER_TEMP/$repo.zip" -d "$destination"
           }
-          if [[ "$ASP_LAYOUT" == raw ]]; then
-            fetch aspnetcore "$ASP_ARTIFACT" "$ASP_RUN" "$ASP_SOURCE" "$ASP_DIGEST" "$RUNNER_TEMP/raw"
-            python3 .fork-tools/.github/fork-release/packages.py "$RUNNER_TEMP/raw" "$RUNNER_TEMP/preview" "$GITHUB_REPOSITORY" "$ASP_SOURCE" --prefix Forever --train-version 10.0.16 --source-root .
-          else
-            fetch aspnetcore "$ASP_ARTIFACT" "$ASP_RUN" "$ASP_SOURCE" "$ASP_DIGEST" "$RUNNER_TEMP/preview"
-          fi
+          fetch aspnetcore "$ASP_ARTIFACT" "$ASP_RUN" "$ASP_PREVIEW_SOURCE" "$ASP_DIGEST" "$RUNNER_TEMP/preview"
           fetch runtime "$RUNTIME_ARTIFACT" "$RUNTIME_RUN" "$RUNTIME_SOURCE" "$RUNTIME_DIGEST" "$RUNNER_TEMP/runtime"
           echo "$ASP_INVENTORY  $RUNNER_TEMP/preview/inventory.json" | sha256sum --check
-          archive="$RUNNER_TEMP/runtime/files/dotnet-runtime-8.0.116-linux-x64.tar.gz"
+          jq -e --arg sha "$ASP_SOURCE" '.commit==$sha and .product_version=="8.0.1160" and .train_version=="10.0.16"' "$RUNNER_TEMP/preview/inventory.json"
+          version=8.0.1160
+          archive="$RUNNER_TEMP/runtime/files/dotnet-runtime-$version-linux-x64.tar.gz"
           echo "$RUNTIME_ARCHIVE  $archive" | sha256sum --check
+          asp="$RUNNER_TEMP/preview/files/aspnetcore-shared-framework-$version-linux-x64.tar.gz"
+          tar -xOzf "$asp" "shared/Microsoft.AspNetCore.App/$version/.version" > "$RUNNER_TEMP/aspnet-version"
           mkdir "$RUNNER_TEMP/check-runtime"
           tar -xzf "$archive" -C "$RUNNER_TEMP/check-runtime"
-          version_file="$RUNNER_TEMP/check-runtime/shared/Microsoft.NETCore.App/8.0.116/.version"
-          if [[ -f "$version_file" ]]; then
-            grep -Fx "$RUNTIME_SOURCE" "$version_file"
-            grep -Fx '8.0.116' "$version_file"
-          elif [[ "$RUNTIME_MODE" == 'interim' ]]; then
-            echo 'Interim host lacks .version; this checks compatibility only.'
-          else
-            echo 'The final runtime archive requires a matching .version file.' >&2
-            exit 1
-          fi
+          python3 - "$RUNNER_TEMP/aspnet-version" "$ASP_SOURCE" "$RUNNER_TEMP/check-runtime/shared/Microsoft.NETCore.App/$version/.version" "$RUNTIME_SOURCE" <<'PYTHON'
+          from pathlib import Path
+          import sys
+          for name, commit in ((sys.argv[1],sys.argv[2]), (sys.argv[3],sys.argv[4])):
+              lines = Path(name).read_text(encoding="utf-8-sig").splitlines()
+              if lines != [commit, "8.0.1160"]: raise ValueError(f"{name}: {lines}")
+              print(f"8.0.1160 source verified: {commit}")
+          PYTHON
           "$RUNNER_TEMP/check-runtime/dotnet" --list-runtimes
       - name: Install an isolated .NET 8 compiler
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
@@ -85,10 +70,10 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/compiler
         with:
           dotnet-version: 8.0.134
-      - name: Compile and run against both verified release artifacts
+      - name: Compile and run against the verified .NET and ASP.NET 8.0.1160 frameworks
         shell: bash
         run: |
           set -euo pipefail
-          bash .github/fork-release/test-consumer.sh "$RUNNER_TEMP/preview" "$RUNNER_TEMP/runtime/files/dotnet-runtime-8.0.116-linux-x64.tar.gz" "$RUNNER_TEMP/compiler/dotnet" | tee "$RUNNER_TEMP/consumer.log"
-          grep -F 'Microsoft.NETCore.App 8.0.116 [' "$RUNNER_TEMP/consumer.log"
-          grep -E 'MVC loaded from .*/host/shared/Microsoft.AspNetCore.App/8\.0\.116/Microsoft.AspNetCore.Mvc.Core.dll$' "$RUNNER_TEMP/consumer.log"
+          bash .github/fork-release/test-consumer.sh "$RUNNER_TEMP/preview" "$RUNNER_TEMP/runtime/files/dotnet-runtime-8.0.1160-linux-x64.tar.gz" "$RUNNER_TEMP/compiler/dotnet" | tee "$RUNNER_TEMP/consumer.log"
+          grep -F 'Microsoft.NETCore.App 8.0.1160 [' "$RUNNER_TEMP/consumer.log"
+          grep -E 'MVC loaded from .*/host/shared/Microsoft.AspNetCore.App/8\.0\.1160/Microsoft.AspNetCore.Mvc.Core.dll$' "$RUNNER_TEMP/consumer.log"
