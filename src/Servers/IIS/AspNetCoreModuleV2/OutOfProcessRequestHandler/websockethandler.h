@@ -87,9 +87,7 @@ private:
     };
 
     virtual
-    ~WEBSOCKET_HANDLER()
-    {
-    }
+    ~WEBSOCKET_HANDLER();
 
     WEBSOCKET_HANDLER(const WEBSOCKET_HANDLER &);
     void operator=(const WEBSOCKET_HANDLER &);

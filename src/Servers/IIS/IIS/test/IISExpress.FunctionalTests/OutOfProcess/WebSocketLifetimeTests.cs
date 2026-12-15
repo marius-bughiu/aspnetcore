@@ -44,19 +44,21 @@ public class WebSocketLifetimeTests : IISFunctionalTestBase
 
         var log = Path.Combine(deployment.ContentRoot, "websocket-lifetime.log");
         using var releaseTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        while (true)
+        while (!releaseTimeout.IsCancellationRequested)
         {
             using var stream = File.Open(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(stream);
             var contents = await reader.ReadToEndAsync();
-            if (Regex.IsMatch(contents, @"\bWEBSOCKET_HANDLER::Terminate\b"))
+            Assert.Single(Regex.Matches(contents, @"\bWEBSOCKET_HANDLER::WEBSOCKET_HANDLER\b"));
+            if (Regex.IsMatch(contents, @"\bWEBSOCKET_HANDLER::~WEBSOCKET_HANDLER\b"))
             {
-                Assert.Single(Regex.Matches(contents, @"\bWEBSOCKET_HANDLER::WEBSOCKET_HANDLER\b"));
-                Assert.Single(Regex.Matches(contents, @"\bWEBSOCKET_HANDLER::Terminate\b"));
-                break;
+                Assert.Single(Regex.Matches(contents, @"\bWEBSOCKET_HANDLER::~WEBSOCKET_HANDLER\b"));
+                return;
             }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(100), releaseTimeout.Token);
+            await Task.Delay(TimeSpan.FromMilliseconds(100));
         }
+
+        Assert.Fail("The WebSocket handler was constructed but its destructor was never observed.");
     }
 }

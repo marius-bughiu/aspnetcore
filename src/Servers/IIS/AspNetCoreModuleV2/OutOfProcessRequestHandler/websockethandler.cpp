@@ -52,6 +52,11 @@ WEBSOCKET_HANDLER::WEBSOCKET_HANDLER() :
     InsertRequest();
 }
 
+WEBSOCKET_HANDLER::~WEBSOCKET_HANDLER()
+{
+    LOG_TRACE(L"WEBSOCKET_HANDLER::~WEBSOCKET_HANDLER");
+}
+
 VOID
 WEBSOCKET_HANDLER::Terminate(
     VOID
@@ -67,10 +72,10 @@ WEBSOCKET_HANDLER::Terminate(
         _pHttpContext->CancelIo();
         _pHttpContext = NULL;
     }
-    if (_hWebSocketRequest)
+    HINTERNET hWebSocketRequest = InterlockedExchangePointer(&_hWebSocketRequest, nullptr);
+    if (hWebSocketRequest != nullptr)
     {
-        WinHttpCloseHandle(_hWebSocketRequest);
-        _hWebSocketRequest = NULL;
+        WinHttpCloseHandle(hWebSocketRequest);
     }
 
     _pWebSocketContext = NULL;
@@ -219,13 +224,16 @@ WEBSOCKET_HANDLER::IndicateCompletionToIIS(
     // Make sure no pending IO as there is no IIS websocket cancelation,
     // any unexpected callback will lead to AV. Revisit it once CanelOutGoingIO works
     //
-    if (_hWebSocketRequest != NULL && _dwOutstandingIo == 0)
+    if (_dwOutstandingIo != 0)
+    {
+        return;
+    }
+
+    HINTERNET hWebSocketRequest = InterlockedExchangePointer(&_hWebSocketRequest, nullptr);
+    if (hWebSocketRequest != nullptr)
     {
         LOG_TRACE(L"WEBSOCKET_HANDLER::IndicateCompletionToIIS");
-
-        _pHandler->SetStatus(FORWARDER_DONE);
-        HINTERNET hWebSocketRequest = _hWebSocketRequest;
-        _hWebSocketRequest = nullptr;
+        _pHandler->CompleteWebSocketRequest();
 
         // The handle-closing callback can delete this handler.
         WinHttpCloseHandle(hWebSocketRequest);

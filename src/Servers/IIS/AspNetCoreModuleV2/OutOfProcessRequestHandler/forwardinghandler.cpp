@@ -602,9 +602,8 @@ Failure:
         }
     }
 
-    if (m_pWebSocket != NULL && !m_fWebSocketHandleInClose)
+    if (m_pWebSocket != NULL && InterlockedCompareExchange(&m_fWebSocketHandleInClose, TRUE, FALSE) == FALSE)
     {
-        m_fWebSocketHandleInClose = TRUE;
         m_pWebSocket->TerminateRequest();
     }
 
@@ -1444,9 +1443,8 @@ Finished:
             m_hRequest = NULL;
         }
 
-        if (m_pWebSocket != NULL && !m_fWebSocketHandleInClose)
+        if (m_pWebSocket != NULL && InterlockedCompareExchange(&m_fWebSocketHandleInClose, TRUE, FALSE) == FALSE)
         {
-            m_fWebSocketHandleInClose = TRUE;
             m_pWebSocket->TerminateRequest();
         }
 

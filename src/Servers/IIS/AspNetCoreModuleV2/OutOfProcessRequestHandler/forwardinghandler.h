@@ -40,11 +40,11 @@ public:
     );
 
     VOID
-    SetStatus(
-        FORWARDING_REQUEST_STATUS status
-    )
+    CompleteWebSocketRequest()
     {
-        m_RequestStatus = status;
+        // A callback that observes completion must not start another WebSocket cleanup.
+        InterlockedExchange(&m_fWebSocketHandleInClose, TRUE);
+        m_RequestStatus = FORWARDER_DONE;
     }
 
     static
@@ -202,7 +202,7 @@ private:
     // Use two bool variables to guard
     //
     volatile  BOOL                      m_fHttpHandleInClose;
-    volatile  BOOL                      m_fWebSocketHandleInClose;
+    volatile  LONG                      m_fWebSocketHandleInClose;
 
     PCSTR                               m_pszOriginalHostHeader;
     PCWSTR                              m_pszHeaders;
