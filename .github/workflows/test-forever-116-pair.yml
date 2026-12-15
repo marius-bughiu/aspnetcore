@@ -13,7 +13,7 @@ jobs:
     env:
       ASP_SOURCE: f2596c3c09574ff7caca3fa62179aac20153a7b5
       ASP_PREVIEW_SOURCE: 9b27f17d45a9397907ad1545b27c25464162aef8
-      RUNTIME_SOURCE: 6668c0b45b16f04e590bbcc69c8b153b04dcc45e
+      RUNTIME_SOURCE: 604948c45c11b964bff6d7b06a9961ae32651be9
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check out the tested consumer at the canonical ASP.NET source
@@ -28,10 +28,10 @@ jobs:
           ASP_RUN: '49661399856'
           ASP_DIGEST: 7095214c338fc51a20635b4721f7e0d00982ba46b0c470e6c4f262010fef7c49
           ASP_INVENTORY: 263cb66ee301eb1bc17c50f977b4dad00ff9c2637da5a7d913a2877167e20afb
-          RUNTIME_ARTIFACT: '16936761804'
-          RUNTIME_RUN: '49657838547'
-          RUNTIME_DIGEST: 098f23ebb4f73a74de34e8dd7d255334b6bb3c973f8c819ea9febe1489029b26
-          RUNTIME_ARCHIVE: 17b1bf0c48dde6c47621879f9c1ffb4d5302a99f3486b13795994620c1c473a8
+          RUNTIME_ARTIFACT: '16938038536'
+          RUNTIME_RUN: '49662915910'
+          RUNTIME_DIGEST: 5a8b7b27d530b5790df9998d5f03da77982bbdadcead34837e23edad7f3aceb4
+          RUNTIME_ARCHIVE: ca3c26277cee866348949470e855c59ded1bc809d3a434b3bbbba35346b37a0b
         shell: bash
         run: |
           set -euo pipefail
