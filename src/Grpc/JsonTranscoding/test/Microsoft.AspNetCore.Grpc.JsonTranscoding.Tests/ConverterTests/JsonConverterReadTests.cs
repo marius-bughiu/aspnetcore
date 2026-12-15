@@ -56,11 +56,16 @@ public class JsonConverterReadTests
         var options = CreateSerializerOptions(null, TypeRegistry.FromFiles(HelloReply.Descriptor.File), registry);
 
         var json = JsonSerializer.SerializeToUtf8Bytes(ProtobufAny.Pack(greeting), options);
-        var outer = JsonSerializer.Deserialize<ProtobufAny>(json, options);
+        var readOptions = new JsonSerializerOptions(options);
+        var strings = new SourceCheckingStringConverter(json);
+        readOptions.Converters.Insert(0, strings);
+        var outer = JsonSerializer.Deserialize<ProtobufAny>(json, readOptions);
         var reply = outer!.Unpack<HelloReply>();
 
         Assert.Equal("Hello!", reply.Message);
         Assert.Equal("Avery", reply.AnyMessage.Unpack<HelloRequest>().Name);
+        Assert.Contains("Hello!", strings.ObservedValues);
+        Assert.Contains("Avery", strings.ObservedValues);
     }
 
     [Fact]
@@ -76,6 +81,26 @@ public class JsonConverterReadTests
         var result = await JsonSerializer.DeserializeAsync<Any>(stream, options);
 
         Assert.Equal("Ada", result!.Unpack<HelloRequest>().Name);
+    }
+
+    private sealed class SourceCheckingStringConverter(byte[] source) : JsonConverter<string>
+    {
+        public List<string> ObservedValues { get; } = new();
+
+        public override string Read(ref Utf8JsonReader reader, System.Type typeToConvert, JsonSerializerOptions options)
+        {
+            var value = reader.GetString()!;
+            if (value.Length > 0)
+            {
+                Assert.True(source.AsSpan().Overlaps(reader.ValueSpan));
+                ObservedValues.Add(value);
+            }
+
+            return value;
+        }
+
+        public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options)
+            => throw new NotSupportedException();
     }
 
     private sealed class SourceCheckingInt32Converter(byte[] source) : JsonConverter<Int32Value>
