@@ -100,6 +100,79 @@ public class RemoteRendererTest
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QueuedBatchesReleaseTheirOwnBuffersWhenCancellationReportsAnError(bool acknowledgeFirst)
+    {
+        var pool = new Mock<ArrayPool<byte>>(MockBehavior.Strict);
+        var firstBuffer = new byte[16];
+        var secondBuffer = new byte[16];
+        var firstReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        pool.SetupSequence(p => p.Rent(16)).Returns(firstBuffer).Returns(secondBuffer);
+        pool.Setup(p => p.Return(firstBuffer, false)).Callback(() => firstReturned.TrySetResult());
+        pool.Setup(p => p.Return(secondBuffer, false)).Callback(() => secondReturned.TrySetResult());
+
+        var writes = new Dictionary<long, (ArraySegment<byte> Data, CancellationToken Token, TaskCompletionSource Pending)>();
+        var client = new Mock<IClientProxy>(MockBehavior.Strict);
+        client.Setup(c => c.SendCoreAsync("JS.RenderBatch", It.IsAny<object[]>(), It.IsAny<CancellationToken>()))
+            .Returns<string, object[], CancellationToken>((_, arguments, token) =>
+            {
+                var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                writes.Add((long)arguments[0], ((ArraySegment<byte>)arguments[1], token, pending));
+                return pending.Task;
+            });
+
+        var renderer = GetRemoteRenderer(CreateServiceProvider(), new CircuitClientProxy(client.Object, "client"));
+        var first = EnqueueBatch(2, 1);
+        var second = EnqueueBatch(3, 2);
+        var sending = renderer.ProcessBufferedRenderBatches();
+        Assert.Equal(2, writes.Count);
+        Assert.Same(firstBuffer, writes[first.BatchId].Data.Array);
+        Assert.Same(secondBuffer, writes[second.BatchId].Data.Array);
+        Assert.Equal(new byte[] { 1 }, writes[first.BatchId].Data.ToArray());
+        Assert.Equal(new byte[] { 2 }, writes[second.BatchId].Data.ToArray());
+
+        var callbackError = new InvalidOperationException("Cancellation callback failed.");
+        using var registration = writes[first.BatchId].Token.Register(() => throw callbackError);
+        var errors = new List<Exception>();
+        renderer.UnhandledException += (_, error) => errors.Add(error);
+        if (acknowledgeFirst)
+        {
+            await renderer.OnRenderCompletedAsync(first.BatchId, null);
+        }
+
+        await renderer.Dispatcher.InvokeAsync(renderer.Dispose);
+        await renderer.OnRenderCompletedAsync(first.BatchId, null);
+        Assert.Equal(acknowledgeFirst, first.CompletionSource.Task.IsCompletedSuccessfully);
+        Assert.Equal(!acknowledgeFirst, first.CompletionSource.Task.IsCanceled);
+        Assert.True(second.CompletionSource.Task.IsCanceled);
+        var reported = Assert.IsType<AggregateException>(Assert.Single(errors));
+        Assert.Same(callbackError, Assert.Single(reported.InnerExceptions));
+        Assert.False(firstReturned.Task.IsCompleted);
+        Assert.False(secondReturned.Task.IsCompleted);
+
+        writes[first.BatchId].Pending.SetCanceled(writes[first.BatchId].Token);
+        await firstReturned.Task.WaitAsync(Timeout);
+        Assert.False(secondReturned.Task.IsCompleted);
+        writes[second.BatchId].Pending.SetResult();
+        await sending.WaitAsync(Timeout);
+        await secondReturned.Task.WaitAsync(Timeout);
+        pool.Verify(p => p.Return(firstBuffer, false), Times.Once);
+        pool.Verify(p => p.Return(secondBuffer, false), Times.Once);
+
+        RemoteRenderer.UnacknowledgedRenderBatch EnqueueBatch(long id, byte value)
+        {
+            var data = new ArrayBuilder<byte>(16, pool.Object);
+            data.Append(value);
+            var batch = new RemoteRenderer.UnacknowledgedRenderBatch(id, data, new TaskCompletionSource(),
+                Microsoft.Extensions.Internal.ValueStopwatch.StartNew());
+            renderer._unacknowledgedRenderBatches.Enqueue(batch);
+            return batch;
+        }
+    }
+
     [Fact]
     public void WritesAreBufferedWhenTheClientIsOffline()
     {
