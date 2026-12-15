@@ -1,5 +1,6 @@
 name: IIS WebSocket lifetime
 on:
+  workflow_dispatch:
   pull_request:
     branches: [release/8.0]
     paths:
