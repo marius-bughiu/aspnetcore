@@ -11,7 +11,7 @@ namespace Microsoft.AspNetCore.Server.Kestrel.Microbenchmarks;
 
 internal sealed class MockTimeoutControl : ITimeoutControl
 {
-    public IRequestBodyDataRateLimiter? RequestBodyDataRateLimiter => null;
+    public IRequestBodyDataRateLimiter RequestBodyDataRateLimiter => null;
 
     public TimeoutReason TimerReason { get; } = TimeoutReason.KeepAlive;
 

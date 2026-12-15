@@ -105,7 +105,8 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
 
     // The following are the only fields that can be modified outside of the ProcessRequestsAsync loop.
     private readonly ConcurrentQueue<Http2Stream> _completedStreams = new ConcurrentQueue<Http2Stream>();
-    private readonly ConcurrentQueue<int> _readDataRateTimeouts = new();
+    // The heartbeat must hold a stream's identity stable while applying a timeout.
+    private readonly object _streamLifetimeLock = new();
     private readonly StreamCloseAwaitable _streamCompletionAwaitable = new StreamCloseAwaitable();
     private int _gracefulCloseInitiator;
     private int _isClosed;
@@ -222,29 +223,24 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
     {
         var limiter = TimeoutControl.RequestBodyDataRateLimiter;
         Debug.Assert(limiter is not null);
-        var streamIds = limiter.CollectTimedOutStreamIds();
+        ProcessReadDataRateTimeouts(limiter.CollectTimedOutStreamIds());
+    }
 
+    internal void ProcessReadDataRateTimeouts(IReadOnlyList<long> streamIds)
+    {
         foreach (var streamId in streamIds)
         {
             Debug.Assert(streamId is > 0 and <= int.MaxValue);
-            _readDataRateTimeouts.Enqueue((int)streamId);
-        }
-
-        if (streamIds.Count > 0)
-        {
-            Input.CancelPendingRead();
-        }
-    }
-
-    private void ProcessReadDataRateTimeouts()
-    {
-        while (_readDataRateTimeouts.TryDequeue(out var streamId))
-        {
-            if (_streams.TryGetValue(streamId, out var stream))
+            // Removal under the same lock prevents resetting a pooled stream that has
+            // already been handed to another request. ResetAndAbort does not await an output flush.
+            lock (_streamLifetimeLock)
             {
-                Debug.Assert(Limits.MinRequestBodyDataRate is not null);
-                Log.RequestBodyMinimumDataRateNotSatisfied(ConnectionId, stream.TraceIdentifier, Limits.MinRequestBodyDataRate.BytesPerSecond);
-                stream.ResetAndAbort(new ConnectionAbortedException(CoreStrings.BadRequest_RequestBodyTimeout), Http2ErrorCode.INTERNAL_ERROR);
+                if (_streams.TryGetValue((int)streamId, out var stream))
+                {
+                    Debug.Assert(Limits.MinRequestBodyDataRate is not null);
+                    Log.RequestBodyMinimumDataRateNotSatisfied(ConnectionId, stream.TraceIdentifier, Limits.MinRequestBodyDataRate.BytesPerSecond);
+                    stream.ResetAndAbort(new ConnectionAbortedException(CoreStrings.BadRequest_RequestBodyTimeout), Http2ErrorCode.INTERNAL_ERROR);
+                }
             }
         }
     }
@@ -296,7 +292,6 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
 
                 // Call UpdateCompletedStreams() prior to frame processing in order to remove any streams that have exceeded their drain timeouts.
                 UpdateCompletedStreams();
-                ProcessReadDataRateTimeouts();
 
                 if (result.IsCanceled)
                 {
@@ -1198,7 +1193,10 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
         Debug.Assert(_currentHeadersStream != null);
 
         // The stream now exists and must be tracked and drained even if Http2StreamErrorException is thrown before dispatching to the application.
-        _streams[_incomingFrame.StreamId] = _currentHeadersStream;
+        lock (_streamLifetimeLock)
+        {
+            _streams[_incomingFrame.StreamId] = _currentHeadersStream;
+        }
         IncrementActiveClientStreamCount();
         _serverActiveStreamCount++;
 
@@ -1390,7 +1388,10 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
 
     private void RemoveStream(Http2Stream stream)
     {
-        _streams.Remove(stream.StreamId);
+        lock (_streamLifetimeLock)
+        {
+            _streams.Remove(stream.StreamId);
+        }
 
         if (stream.CanReuse && StreamPool.Count < MaxStreamPoolSize)
         {

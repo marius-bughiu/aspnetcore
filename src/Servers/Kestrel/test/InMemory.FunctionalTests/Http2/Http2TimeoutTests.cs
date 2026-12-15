@@ -14,6 +14,50 @@ namespace Microsoft.AspNetCore.Server.Kestrel.Core.Tests;
 public class Http2TimeoutTests : Http2TestBase
 {
     [Fact]
+    public async Task ResettingSelectedStreamPreservesSiblingAndNextRequest()
+    {
+        var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completeResponse = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var count = 0;
+        Task Application(HttpContext context)
+        {
+            if (Interlocked.Increment(ref count) == 2)
+            {
+                bothStarted.SetResult();
+            }
+
+            return completeResponse.Task;
+        }
+
+        await InitializeConnectionAsync(Application);
+        await StartStreamAsync(1, _browserRequestHeaders, endStream: true);
+        await StartStreamAsync(3, _browserRequestHeaders, endStream: true);
+        await bothStarted.Task.DefaultTimeout();
+        try
+        {
+            _connection.ProcessReadDataRateTimeouts(new long[] { 1 });
+            await WaitForStreamErrorAsync(1, Http2ErrorCode.INTERNAL_ERROR, expectedErrorMessage: null);
+        }
+        finally
+        {
+            completeResponse.TrySetResult();
+        }
+
+        await ExpectResponseAsync(3);
+        await StartStreamAsync(5, _browserRequestHeaders, endStream: true);
+        await ExpectResponseAsync(5);
+        await StopConnectionAsync(expectedLastStreamId: 5, ignoreNonGoAwayFrames: false);
+
+        async Task ExpectResponseAsync(int streamId)
+        {
+            var frame = await ReceiveFrameAsync();
+            Assert.Equal(Http2FrameType.HEADERS, frame.Type);
+            Assert.Equal(streamId, frame.StreamId);
+            Assert.True(frame.HeadersEndStream);
+        }
+    }
+
+    [Fact]
     public async Task Preamble_NotReceivedInitially_WithinKeepAliveTimeout_ClosesConnection()
     {
         var limits = _serviceContext.ServerOptions.Limits;

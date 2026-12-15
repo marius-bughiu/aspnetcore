@@ -17,6 +17,45 @@ namespace Microsoft.AspNetCore.Server.Kestrel.Core.Tests;
 public class Http3TimeoutTests : Http3TestBase
 {
     [Fact]
+    public async Task ResettingSelectedStreamPreservesSiblingAndNextRequest()
+    {
+        var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completeResponse = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var count = 0;
+        Task Application(HttpContext context)
+        {
+            if (Interlocked.Increment(ref count) == 2)
+            {
+                bothStarted.SetResult();
+            }
+
+            return completeResponse.Task;
+        }
+
+        await Http3Api.InitializeConnectionAsync(Application);
+        var selected = await Http3Api.CreateRequestStream(_browserRequestHeaders, endStream: true);
+        var sibling = await Http3Api.CreateRequestStream(_browserRequestHeaders, endStream: true);
+        await bothStarted.Task.DefaultTimeout();
+        try
+        {
+            Http3Api.Connection.ProcessReadDataRateTimeouts(new[] { selected.StreamId });
+            await selected.WaitForStreamErrorAsync(Http3ErrorCode.RequestCancelled).DefaultTimeout();
+        }
+        finally
+        {
+            completeResponse.TrySetResult();
+        }
+
+        var siblingHeaders = await sibling.ExpectHeadersAsync();
+        Assert.Equal("200", siblingHeaders[":status"]);
+        await sibling.ExpectReceiveEndOfStream();
+        var next = await Http3Api.CreateRequestStream(_browserRequestHeaders, endStream: true);
+        var nextHeaders = await next.ExpectHeadersAsync();
+        Assert.Equal("200", nextHeaders[":status"]);
+        await next.ExpectReceiveEndOfStream();
+    }
+
+    [Fact]
     public async Task KeepAliveTimeout_ControlStreamNotReceived_ConnectionClosed()
     {
         var limits = _serviceContext.ServerOptions.Limits;

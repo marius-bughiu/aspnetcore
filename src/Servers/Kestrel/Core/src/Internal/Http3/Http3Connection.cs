@@ -906,7 +906,7 @@ internal sealed class Http3Connection : IHttp3StreamLifetimeHandler, IRequestPro
         }
     }
 
-    private void ProcessReadDataRateTimeouts(IReadOnlyList<long> streamIds)
+    internal void ProcessReadDataRateTimeouts(IReadOnlyList<long> streamIds)
     {
         // Keep lookup and abort under the lifetime lock so the stream cannot be removed and pooled between them.
         lock (_streams)

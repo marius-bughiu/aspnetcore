@@ -15,8 +15,7 @@ internal sealed class StreamRequestBodyDataRateLimiter : IRequestBodyDataRateLim
     // Timeout collection runs outside TimeoutControl's read lock and must synchronize with updates.
     private readonly object _lock = new();
 
-    // Internal for testing.
-    internal readonly Dictionary<long, StreamReadState> _streams = new();
+    private readonly Dictionary<long, StreamReadState> _streams = new();
 
     public void StartRequestBody(HttpProtocol context, MinDataRate minRate)
     {
@@ -145,7 +144,7 @@ internal sealed class StreamRequestBodyDataRateLimiter : IRequestBodyDataRateLim
         return ref state;
     }
 
-    internal struct StreamReadState(MinDataRate minRate)
+    private struct StreamReadState(MinDataRate minRate)
     {
         public readonly MinDataRate MinRate = minRate;
         public long BytesRead;
@@ -155,7 +154,7 @@ internal sealed class StreamRequestBodyDataRateLimiter : IRequestBodyDataRateLim
         public bool TimeoutReported;
     }
 
-    internal enum ReadTimingState : byte
+    private enum ReadTimingState : byte
     {
         Paused,
         AwaitingRead,
