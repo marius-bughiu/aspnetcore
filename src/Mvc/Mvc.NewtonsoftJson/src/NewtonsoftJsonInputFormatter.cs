@@ -19,6 +19,30 @@ namespace Microsoft.AspNetCore.Mvc.Formatters;
 /// </summary>
 public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFormatterExceptionPolicy
 {
+    // A model's error callback can handle a propagating exception after MVC has
+    // exhausted its error budget. Make that decision final for this formatter read.
+    // Json.NET calls the typed methods directly, without necessarily calling Read.
+    private sealed class InputFormatterJsonReader(TextReader input) : JsonTextReader(input)
+    {
+        public bool Stopped { get; private set; }
+
+        public void StopReading()
+        {
+            Stopped = true;
+            SetToken(JsonToken.None);
+        }
+
+        public override bool Read() => !Stopped && base.Read();
+        public override bool? ReadAsBoolean() => Stopped ? null : base.ReadAsBoolean();
+        public override byte[]? ReadAsBytes() => Stopped ? null : base.ReadAsBytes();
+        public override DateTime? ReadAsDateTime() => Stopped ? null : base.ReadAsDateTime();
+        public override DateTimeOffset? ReadAsDateTimeOffset() => Stopped ? null : base.ReadAsDateTimeOffset();
+        public override decimal? ReadAsDecimal() => Stopped ? null : base.ReadAsDecimal();
+        public override double? ReadAsDouble() => Stopped ? null : base.ReadAsDouble();
+        public override int? ReadAsInt32() => Stopped ? null : base.ReadAsInt32();
+        public override string? ReadAsString() => Stopped ? null : base.ReadAsString();
+    }
+
     private readonly IArrayPool<char> _charPool;
     private readonly ILogger _logger;
     private readonly ObjectPoolProvider _objectPoolProvider;
@@ -140,11 +164,11 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
         var successful = true;
         Exception? exception = null;
         object? model = null;
-        var abortDeserialization = false;
+        InputFormatterJsonReader jsonReader;
 
         using (var streamReader = context.ReaderFactory(readStream, encoding))
+        using (jsonReader = new InputFormatterJsonReader(streamReader))
         {
-            using var jsonReader = new JsonTextReader(streamReader);
             jsonReader.ArrayPool = _charPool;
             jsonReader.CloseInput = false;
 
@@ -163,7 +187,7 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
             }
             // Catch exceptions that the formatter treats as deserialization failures rather than rethrowing.
             catch (Exception deserializationException)
-                when (abortDeserialization &&
+                when (jsonReader.Stopped &&
                     deserializationException is JsonException or OverflowException or FormatException)
             {
                 exception = deserializationException;
@@ -232,7 +256,7 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
                     context.ModelState.TryAddModelError(string.Empty, eventArgs.ErrorContext.Error, context.Metadata);
                 }
 
-                abortDeserialization = true;
+                jsonReader.StopReading();
                 return;
             }
 

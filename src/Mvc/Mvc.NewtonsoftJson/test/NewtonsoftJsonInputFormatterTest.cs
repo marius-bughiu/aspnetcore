@@ -24,6 +24,65 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
     private readonly JsonSerializerSettings _serializerSettings = new JsonSerializerSettings();
 
     [Fact]
+    public async Task ReadAsync_StopsAfterMvcExhaustsBudgetEvenWhenParentHandlesError()
+    {
+        // Use valid data and a controlled converter failure. A later property would
+        // normally call the same converter again.
+        var converter = new CountingIntConverter();
+        var settings = new JsonSerializerSettings();
+        settings.Converters.Add(converter);
+        var formatter = CreateFormatter(settings);
+        var http = GetHttpContext(Encoding.UTF8.GetBytes("""{"Item":{"Quantity":1},"Total":2}"""));
+        var context = CreateInputFormatterContext(typeof(OrderWithErrorHandler), http);
+        context.ModelState.MaxAllowedErrors = 1;
+        context.ModelState.AddModelError("previous", "Existing validation error");
+        Assert.True(context.ModelState.HasReachedMaxErrors);
+
+        var result = await formatter.ReadAsync(context);
+
+        Assert.True(result.HasError);
+        Assert.True(converter.Error.Data.Contains("HandledByParent"));
+        Assert.Equal(1, converter.Calls);
+    }
+
+    private sealed class OrderWithErrorHandler
+    {
+        public OrderItem Item { get; set; }
+        public int Total { get; set; }
+
+        [OnError]
+        internal void HandleError(System.Runtime.Serialization.StreamingContext context, ErrorContext error)
+        {
+            error.Error.Data["HandledByParent"] = true;
+            error.Handled = true;
+        }
+    }
+
+    private sealed class OrderItem
+    {
+        public int Quantity { get; set; }
+    }
+
+    private sealed class CountingIntConverter : JsonConverter<int>
+    {
+        public FormatException Error { get; } = new FormatException("Test converter stopped.");
+        public int Calls { get; private set; }
+
+        public override int ReadJson(JsonReader reader, Type objectType, int existingValue, bool hasExistingValue, JsonSerializer serializer)
+        {
+            if (++Calls == 1)
+            {
+                throw Error;
+            }
+
+            return Convert.ToInt32(reader.Value, CultureInfo.InvariantCulture);
+        }
+
+        public override void WriteJson(JsonWriter writer, int value, JsonSerializer serializer)
+            => throw new NotSupportedException();
+    }
+
+    [Fact]
     public async Task ReadAsync_RespectsAnExistingModelStateErrorLimit()
     {
         var errors = new HashSet<Exception>();
