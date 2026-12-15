@@ -100,6 +100,40 @@ public class RemoteRendererTest
         }
     }
 
+    [Fact]
+    public async Task SendTracksPendingWorkBeforeCallingTheClient()
+    {
+        var data = new ArrayBuilder<byte>(16);
+        data.Append((byte)1);
+        var batch = new RemoteRenderer.UnacknowledgedRenderBatch(2, data, new TaskCompletionSource(),
+            Microsoft.Extensions.Internal.ValueStopwatch.StartNew());
+        var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task observed = null;
+        var client = new Mock<IClientProxy>(MockBehavior.Strict);
+        client.Setup(c => c.SendCoreAsync("JS.RenderBatch", It.IsAny<object[]>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                observed = batch.PendingSends;
+                return complete.Task;
+            });
+        var renderer = GetRemoteRenderer(CreateServiceProvider(), new CircuitClientProxy(client.Object, "client"));
+
+        var send = batch.SendAsync(renderer);
+        try
+        {
+            Assert.Same(send, observed);
+            Assert.False(observed.IsCompleted);
+        }
+        finally
+        {
+            complete.SetResult();
+            await send.WaitAsync(Timeout);
+            await batch.RetireAsync(renderer);
+        }
+
+        Assert.True(observed.IsCompletedSuccessfully);
+    }
+
     public enum QueueCompletionOrder
     {
         AcknowledgeThenDispose,

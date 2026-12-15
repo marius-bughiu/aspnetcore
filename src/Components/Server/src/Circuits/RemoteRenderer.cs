@@ -377,7 +377,6 @@ internal partial class RemoteRenderer : WebRenderer
         // Only SendAsync and RetireAsync use it, and RetireAsync returns it only after every send of the batch has completed.
         private readonly ArrayBuilder<byte> _data;
         private readonly CancellationTokenSource _sendCancellationTokenSource = new();
-        private Task _sendTask = Task.CompletedTask;
         // Set under the batch lock to prevent new sends. Sends that already started may still read the buffer.
         private bool _isRetired;
 
@@ -393,10 +392,13 @@ internal partial class RemoteRenderer : WebRenderer
         public TaskCompletionSource CompletionSource { get; }
         public ValueStopwatch ValueStopwatch { get; }
 
+        internal Task PendingSends { get; private set; } = Task.CompletedTask;
+
         public Task SendAsync(RemoteRenderer renderer)
         {
-            // Check for retirement, start the send and track it under one lock,
-            // so retirement either prevents the send or waits for it.
+            ArraySegment<byte> segment;
+            CancellationToken token;
+            TaskCompletionSource completion;
             lock (this)
             {
                 if (_isRetired)
@@ -404,20 +406,34 @@ internal partial class RemoteRenderer : WebRenderer
                     return Task.CompletedTask;
                 }
 
-                var segment = new ArraySegment<byte>(_data.Buffer, 0, _data.Count);
-                var sendTask = renderer.WriteBatchBytesCoreAsync(
-                    this,
-                    segment,
-                    _sendCancellationTokenSource.Token);
+                segment = new ArraySegment<byte>(_data.Buffer, 0, _data.Count);
+                token = _sendCancellationTokenSource.Token;
+                completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                // Client code can run immediately. Reserve this send before calling it so retirement
+                // waits for the send even when the client acknowledges or disconnects synchronously.
+                PendingSends = PendingSends.IsCompletedSuccessfully
+                    ? completion.Task
+                    : Task.WhenAll(PendingSends, completion.Task);
+            }
 
-                // Reconnection can resend a batch while an earlier send is still pending.
-                // Each send returns its own task, but retirement must wait for all the sends that can read the buffer.
-                // WhenAll combines the previously tracked task with this send. It doesn't start another send.
-                _sendTask = _sendTask.IsCompletedSuccessfully ?
-                    sendTask :
-                    Task.WhenAll(_sendTask, sendTask);
+            _ = SendAndCompleteAsync();
+            return completion.Task;
 
-                return sendTask;
+            async Task SendAndCompleteAsync()
+            {
+                try
+                {
+                    await renderer.WriteBatchBytesCoreAsync(this, segment, token);
+                    completion.SetResult();
+                }
+                catch (OperationCanceledException ex)
+                {
+                    completion.SetCanceled(ex.CancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    completion.SetException(ex);
+                }
             }
         }
 
@@ -425,10 +441,6 @@ internal partial class RemoteRenderer : WebRenderer
         // Only the first call does anything. Callers don't observe the returned task, so exceptions are reported to the renderer.
         public async Task RetireAsync(RemoteRenderer renderer)
         {
-            // The lock is reentrant. Retiring from inside one of this batch's sends on the same thread
-            // would miss that send, because SendAsync tracks it only after the send method returns.
-            Debug.Assert(!Monitor.IsEntered(this), "A render batch must not be retired from inside one of its sends.");
-
             Task sendTask;
             lock (this)
             {
@@ -438,7 +450,7 @@ internal partial class RemoteRenderer : WebRenderer
                 }
 
                 _isRetired = true;
-                sendTask = _sendTask;
+                sendTask = PendingSends;
             }
 
             try

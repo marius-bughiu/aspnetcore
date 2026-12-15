@@ -33,7 +33,7 @@ jobs:
       - name: Run the regression tests
         run: |
           dotnet test src/Components/Server/test/Microsoft.AspNetCore.Components.Server.Tests.csproj \
-            --filter 'FullyQualifiedName=Microsoft.AspNetCore.Components.Web.Rendering.RemoteRendererTest.RetiredBatchReturnsBufferAfterBothSendsComplete|FullyQualifiedName=Microsoft.AspNetCore.Components.Web.Rendering.RemoteRendererTest.QueuedBatchesReleaseTheirOwnBuffersWhenCancellationReportsAnError' -m:2 \
+            --filter 'FullyQualifiedName=Microsoft.AspNetCore.Components.Web.Rendering.RemoteRendererTest.SendTracksPendingWorkBeforeCallingTheClient|FullyQualifiedName=Microsoft.AspNetCore.Components.Web.Rendering.RemoteRendererTest.RetiredBatchReturnsBufferAfterBothSendsComplete|FullyQualifiedName=Microsoft.AspNetCore.Components.Web.Rendering.RemoteRendererTest.QueuedBatchesReleaseTheirOwnBuffersWhenCancellationReportsAnError' -m:2 \
             --logger 'trx;LogFileName=checks.trx' --results-directory "$RUNNER_TEMP/results"
       - name: Verify the expected cases passed
         shell: python
@@ -44,6 +44,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           expected = {
+              "SendTracksPendingWorkBeforeCallingTheClient": 1,
               "RetiredBatchReturnsBufferAfterBothSendsComplete": 4,
               "QueuedBatchesReleaseTheirOwnBuffersWhenCancellationReportsAnError": 4,
           }
