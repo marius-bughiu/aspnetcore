@@ -1,9 +1,11 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.IO.Pipelines;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http2;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Infrastructure;
 using Microsoft.AspNetCore.Testing;
@@ -13,6 +15,130 @@ namespace Microsoft.AspNetCore.Server.Kestrel.Core.Tests;
 
 public class Http2TimeoutTests : Http2TestBase
 {
+    [Fact]
+    public async Task DelayedContinueKeepsCompletedStreamOutOfPool()
+    {
+        var first = new TaskCompletionSource<HttpContext>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var next = new TaskCompletionSource<HttpContext>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishNext = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var flush = new TaskCompletionSource<FlushResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await InitializeConnectionAsync(context =>
+        {
+            if (context.Features.Get<IHttp2StreamIdFeature>().StreamId == 1)
+            {
+                first.SetResult(context);
+                return finishFirst.Task;
+            }
+
+            next.SetResult(context);
+            return finishNext.Task;
+        });
+
+        try
+        {
+            await StartStreamAsync(1, _postRequestHeaders, endStream: false);
+            var firstContext = await first.Task.DefaultTimeout();
+            var stream = _connection._streams[1];
+            var response = new Mock<IHttpResponseControl>();
+            response.Setup(c => c.ProduceContinueAsync()).Returns(new ValueTask<FlushResult>(flush.Task));
+            stream.HttpResponseControl = response.Object;
+            var delayed = firstContext.Request.BodyReader.ReadAsync().AsTask();
+            stream.HttpResponseControl = stream;
+            response.Verify(c => c.ProduceContinueAsync(), Times.Once);
+            Assert.False(delayed.IsCompleted);
+
+            await SendDataAsync(1, new byte[] { 1 }, endStream: true);
+            finishFirst.SetResult();
+            await WaitForStreamAsync(1).DefaultTimeout();
+            var frame = await ReceiveFrameAsync();
+            Assert.Equal(Http2FrameType.HEADERS, frame.Type);
+            Assert.Equal(1, frame.StreamId);
+            TriggerTick();
+            Assert.False(stream.CanReuse);
+            Assert.Equal(0, _connection.StreamPool.Count);
+
+            await StartStreamAsync(3, _postRequestHeaders, endStream: false);
+            var nextContext = await next.Task.DefaultTimeout();
+            var replacement = _connection._streams[3];
+            Assert.False(_connection._streams.ContainsKey(1));
+            Assert.NotSame(stream, replacement);
+            Assert.NotSame(stream.RequestBodyPipe, replacement.RequestBodyPipe);
+            var reader = nextContext.Request.BodyReader;
+            var pending = reader.ReadAsync().AsTask();
+            flush.SetResult(default);
+            // The first application's completed pipe no longer accepts new reads.
+            await Assert.ThrowsAsync<InvalidOperationException>(() => delayed).DefaultTimeout();
+            Assert.False(pending.IsCompleted);
+
+            await SendDataAsync(3, new byte[] { 2 }, endStream: true);
+            var result = await pending.DefaultTimeout();
+            Assert.Equal(1L, result.Buffer.Length);
+            Assert.Equal((byte)2, result.Buffer.FirstSpan[0]);
+            reader.AdvanceTo(result.Buffer.End);
+        }
+        finally
+        {
+            flush.TrySetResult(default);
+            finishFirst.TrySetResult();
+            finishNext.TrySetResult();
+        }
+
+        var lastFrame = await ReceiveFrameAsync();
+        Assert.Equal(Http2FrameType.HEADERS, lastFrame.Type);
+        Assert.Equal(3, lastFrame.StreamId);
+        await StopConnectionAsync(expectedLastStreamId: 3, ignoreNonGoAwayFrames: false);
+    }
+
+    [Fact]
+    public async Task ResetDeadlineRemainsLiveWhileWorkerWaitsForStream()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await InitializeConnectionAsync(context =>
+        {
+            started.SetResult();
+            return finish.Task;
+        });
+        await StartStreamAsync(1, _browserRequestHeaders, endStream: true);
+        await started.Task.DefaultTimeout();
+
+        // Hold the worker at its first lookup, independently of connection output.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var holder = Task.Run(() =>
+        {
+            lock (_connection._streamLifetimeLock)
+            {
+                entered.SetResult();
+                Assert.True(release.Wait(TestConstants.DefaultTimeout));
+            }
+        });
+
+        try
+        {
+            await entered.Task.DefaultTimeout();
+            await Task.Run(() =>
+            {
+                _connection.ProcessReadDataRateTimeouts(new long[] { 1 });
+                AdvanceTime(Constants.RequestBodyDrainTimeout - Heartbeat.Interval);
+                Assert.False(_transportAbortObserved.Task.IsCompleted);
+                AdvanceTime(Heartbeat.Interval);
+            }).DefaultTimeout();
+
+            await _transportAbortObserved.Task.DefaultTimeout();
+            _mockConnectionContext.Verify(c => c.Abort(It.IsAny<ConnectionAbortedException>()), Times.Once);
+        }
+        finally
+        {
+            release.Set();
+            finish.TrySetResult();
+            await holder.DefaultTimeout();
+        }
+
+        await _connectionTask.DefaultTimeout();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -61,6 +187,7 @@ public class Http2TimeoutTests : Http2TestBase
             AdvanceTime(Constants.RequestBodyDrainTimeout - Heartbeat.Interval);
             _mockConnectionContext.Verify(c => c.Abort(It.IsAny<ConnectionAbortedException>()), Times.Never);
             AdvanceTime(Heartbeat.Interval);
+            await _transportAbortObserved.Task.DefaultTimeout();
             _mockConnectionContext.Verify(c => c.Abort(It.IsAny<ConnectionAbortedException>()), Times.Once);
         }
         finally
@@ -107,6 +234,7 @@ public class Http2TimeoutTests : Http2TestBase
             AdvanceTime(Constants.RequestBodyDrainTimeout - Heartbeat.Interval);
             _mockConnectionContext.Verify(c => c.Abort(It.IsAny<ConnectionAbortedException>()), Times.Never);
             AdvanceTime(Heartbeat.Interval);
+            await _transportAbortObserved.Task.DefaultTimeout();
             _mockConnectionContext.Verify(c => c.Abort(It.IsAny<ConnectionAbortedException>()), Times.Once);
         }
         finally

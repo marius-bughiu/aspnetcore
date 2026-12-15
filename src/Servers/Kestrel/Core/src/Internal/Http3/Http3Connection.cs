@@ -575,31 +575,32 @@ internal sealed class Http3Connection : IHttp3StreamLifetimeHandler, IRequestPro
         // Request stream IDs are tracked.
         UpdateHighestOpenedRequestStreamId(streamId);
 
+        var stream = GetOrCreateRequestStream(streamContext, application);
+        _streamLifetimeHandler.OnStreamCreated(stream);
+        KestrelEventSource.Log.RequestQueuedStart(stream, AspNetCore.Http.HttpProtocol.Http3);
+        _context.ServiceContext.Metrics.RequestQueuedStart(MetricsContext, KestrelMetrics.Http3);
+
+        ThreadPool.UnsafeQueueUserWorkItem(stream, preferLocal: false);
+    }
+
+    internal Http3Stream<TContext> GetOrCreateRequestStream<TContext>(ConnectionContext streamContext, IHttpApplication<TContext> application) where TContext : notnull
+    {
         var persistentStateFeature = streamContext.Features.Get<IPersistentStateFeature>();
         Debug.Assert(persistentStateFeature != null, $"Required {nameof(IPersistentStateFeature)} not on stream context.");
-
-        Http3Stream stream;
 
         // Check whether there is an existing HTTP/3 stream on the transport stream.
         // A stream will only be cached if the transport stream itself is reused.
         if (persistentStateFeature.State.TryGetValue(StreamPersistentStateKey, out var cached) &&
             cached is Http3Stream<TContext> { HasPendingRead: false } cachedStream)
         {
-            stream = cachedStream;
-            stream.InitializeWithExistingContext(streamContext.Transport);
-        }
-        else
-        {
-            // An outstanding application read still owns the previous stream and its body pipe.
-            stream = new Http3Stream<TContext>(application, CreateHttpStreamContext(streamContext));
-            persistentStateFeature.State[StreamPersistentStateKey] = stream;
+            cachedStream.InitializeWithExistingContext(streamContext.Transport);
+            return cachedStream;
         }
 
-        _streamLifetimeHandler.OnStreamCreated(stream);
-        KestrelEventSource.Log.RequestQueuedStart(stream, AspNetCore.Http.HttpProtocol.Http3);
-        _context.ServiceContext.Metrics.RequestQueuedStart(MetricsContext, KestrelMetrics.Http3);
-
-        ThreadPool.UnsafeQueueUserWorkItem(stream, preferLocal: false);
+        // An outstanding application read still owns the previous stream and its body pipe.
+        var stream = new Http3Stream<TContext>(application, CreateHttpStreamContext(streamContext));
+        persistentStateFeature.State[StreamPersistentStateKey] = stream;
+        return stream;
     }
 
     private async Task CreateAndAddWebTransportStream(Http3PendingStream stream, long streamId, WebTransportStreamType type)

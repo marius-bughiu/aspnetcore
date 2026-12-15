@@ -6,9 +6,11 @@ using System.Buffers;
 using System.Globalization;
 using System.IO;
 using System.IO.Pipelines;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -112,6 +114,102 @@ public class MessageBodyTests : LoggedTest
         pipe.Reader.AdvanceTo(result.Buffer.End);
         await pipe.Writer.CompleteAsync();
         await body.StopAsync();
+    }
+
+    [Fact]
+    public async Task Http2CompletedResponseCanBeReusedOnlyAfterItsReadFinishes()
+    {
+        var stream = new TestHttp2Stream();
+        stream.Initialize(TestContextFactory.CreateHttp2StreamContext(streamId: 1, timeoutControl: Mock.Of<ITimeoutControl>()));
+        stream.MinRequestBodyDataRate = null;
+        var body = stream.CreateBody();
+        var flush = new TaskCompletionSource<FlushResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new Mock<IHttpResponseControl>();
+        response.Setup(c => c.ProduceContinueAsync()).Returns(new ValueTask<FlushResult>(flush.Task));
+        stream.HttpResponseControl = response.Object;
+
+        var read = body.ReadAsync();
+        response.Verify(c => c.ProduceContinueAsync(), Times.Once);
+        stream.MarkResponseCompleted();
+
+        Assert.True(stream.HasResponseCompleted);
+        Assert.False(stream.CanReuse);
+        await stream.RequestBodyPipe.Writer.WriteAsync(new byte[] { 1 });
+        Assert.False(read.IsCompleted);
+        Assert.False(stream.CanReuse);
+        flush.SetResult(default);
+        var result = await read;
+        Assert.True(stream.CanReuse);
+        stream.RequestBodyPipe.Reader.AdvanceTo(result.Buffer.End);
+        await stream.RequestBodyPipe.Writer.CompleteAsync();
+        await body.StopAsync();
+    }
+
+    private sealed class TestHttp2Stream : Http2Stream
+    {
+        public MessageBody CreateBody() => CreateMessageBody();
+        public void MarkResponseCompleted() => _requestProcessingStatus = RequestProcessingStatus.ResponseCompleted;
+        public override void Execute() => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task Http3CacheReplacesTheStreamAndPipeDuringAPendingRead()
+    {
+        var state = new System.Collections.Generic.Dictionary<object, object>();
+        var context = new DefaultConnectionContext
+        {
+            Transport = DuplexPipe.CreateConnectionPair(new PipeOptions(), new PipeOptions()).Application
+        };
+        context.Features.Set(Mock.Of<IPersistentStateFeature>(feature => feature.State == state));
+        context.Features.Set(Mock.Of<IStreamIdFeature>());
+        context.Features.Set(Mock.Of<IProtocolErrorCodeFeature>());
+        context.Features.Set(Mock.Of<IStreamAbortFeature>());
+        context.Features.Set(Mock.Of<IStreamClosedFeature>());
+        context.Features.Set(Mock.Of<IConnectionMetricsContextFeature>());
+        var timeout = new Mock<ITimeoutControl>();
+        var connection = new Http3Connection(TestContextFactory.CreateHttp3ConnectionContext(
+            connectionFeatures: context.Features, memoryPool: MemoryPool<byte>.Shared, timeoutControl: timeout.Object));
+        var app = new DummyApplication();
+
+        // Attach the real message body just as request processing does, without starting an application or transport.
+        var createBody = typeof(Http3Stream).GetMethod("CreateMessageBody", BindingFlags.Instance | BindingFlags.NonPublic)
+            .CreateDelegate<Func<Http3Stream, MessageBody>>();
+        var previous = connection.GetOrCreateRequestStream(context, app);
+        Assert.Same(previous, state[Http3Connection.StreamPersistentStateKey]);
+        var oldBody = createBody(previous);
+        previous.HttpResponseControl = Mock.Of<IHttpResponseControl>();
+        var oldRead = oldBody.ReadAsync();
+        Assert.False(oldRead.IsCompleted);
+
+        context.Transport = DuplexPipe.CreateConnectionPair(new PipeOptions(), new PipeOptions()).Application;
+        var next = connection.GetOrCreateRequestStream(context, app);
+        Assert.NotSame(previous, next);
+        Assert.NotSame(previous.RequestBodyPipe, next.RequestBodyPipe);
+        Assert.Same(next, state[Http3Connection.StreamPersistentStateKey]);
+        var newBody = createBody(next);
+        Assert.NotSame(oldBody, newBody);
+        next.HttpResponseControl = Mock.Of<IHttpResponseControl>();
+        var newRead = newBody.ReadAsync();
+        Assert.False(newRead.IsCompleted);
+
+        await previous.RequestBodyPipe.Writer.WriteAsync(new byte[] { 1 });
+        var first = await oldRead;
+        previous.RequestBodyPipe.Reader.AdvanceTo(first.Buffer.End);
+        Assert.False(newRead.IsCompleted);
+        timeout.Verify(c => c.StopTimingRead(next), Times.Never);
+
+        await next.RequestBodyPipe.Writer.WriteAsync(new byte[] { 2 });
+        var second = await newRead;
+        Assert.Equal(new byte[] { 2 }, second.Buffer.ToArray());
+        next.RequestBodyPipe.Reader.AdvanceTo(second.Buffer.End);
+        timeout.Verify(c => c.StopTimingRead(next), Times.Once);
+        await previous.RequestBodyPipe.Writer.CompleteAsync();
+        await oldBody.StopAsync();
+        await next.RequestBodyPipe.Writer.CompleteAsync();
+        await newBody.StopAsync();
+
+        ((Http3OutputProducer)previous.Output).Complete();
+        ((Http3OutputProducer)next.Output).Complete();
     }
 
     private sealed class TestHttp3Stream : Http3Stream

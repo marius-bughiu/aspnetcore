@@ -140,7 +140,9 @@ internal sealed class Http2FrameWriter
             // exceeding the channel size.  Disconnecting seems appropriate in this case.
             var ex = new ConnectionAbortedException("HTTP/2 connection exceeded the output operations maximum queue size.");
             _log.Http2QueueOperationsExceeded(_connectionId, ex);
-            _http2Connection.Abort(ex);
+            // Schedule can run under a producer's data lock. Abort drains the connection
+            // window queue, whose update path takes the window lock before the data lock.
+            _http2Connection.QueueAbort(ex);
         }
     }
 
@@ -1011,7 +1013,7 @@ internal sealed class Http2FrameWriter
         if (!_aborted && IsMaximumFlowControlQueueSizeEnabled && _waitingForMoreConnectionWindow.Count > _maximumFlowControlQueueSize)
         {
             _log.Http2FlowControlQueueOperationsExceeded(_connectionId, _maximumFlowControlQueueSize);
-            _http2Connection.Abort(new ConnectionAbortedException("HTTP/2 connection exceeded the outgoing flow control maximum queue size."));
+            _http2Connection.QueueAbort(new ConnectionAbortedException("HTTP/2 connection exceeded the outgoing flow control maximum queue size."));
         }
     }
 }
