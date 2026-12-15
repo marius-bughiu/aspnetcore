@@ -56,6 +56,52 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
         Assert.IsType<TooManyModelErrorsException>(Assert.Single(context.ModelState[string.Empty].Errors).Exception);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadAsync_HandlesConversionExceptionsWithAnExhaustedBudget(bool overflow)
+    {
+        Exception error = overflow ? new OverflowException() : new FormatException();
+        var (formatter, context) = CreateExhaustedContext(error);
+
+        var result = await formatter.ReadAsync(context);
+
+        Assert.True(result.HasError);
+        Assert.IsType<TooManyModelErrorsException>(Assert.Single(context.ModelState[string.Empty].Errors).Exception);
+    }
+
+    [Fact]
+    public async Task ReadAsync_PropagatesApplicationExceptionsWithAnExhaustedBudget()
+    {
+        var error = new InvalidOperationException("Application converter failed.");
+        var (formatter, context) = CreateExhaustedContext(error);
+
+        var actual = await Assert.ThrowsAsync<InvalidOperationException>(() => formatter.ReadAsync(context));
+
+        Assert.Same(error, actual);
+    }
+
+    private (NewtonsoftJsonInputFormatter Formatter, InputFormatterContext Context) CreateExhaustedContext(Exception error)
+    {
+        var settings = new JsonSerializerSettings();
+        settings.Converters.Add(new FailingIntConverter(error));
+        var formatter = CreateFormatter(settings);
+        var context = CreateInputFormatterContext(typeof(int), GetHttpContext(Encoding.UTF8.GetBytes("42")));
+        context.ModelState.MaxAllowedErrors = 1;
+        context.ModelState.AddModelError("earlier", "Earlier validation error.");
+        Assert.True(context.ModelState.HasReachedMaxErrors);
+        return (formatter, context);
+    }
+
+    private sealed class FailingIntConverter(Exception error) : JsonConverter<int>
+    {
+        public override int ReadJson(JsonReader reader, Type objectType, int existingValue, bool hasExistingValue, JsonSerializer serializer)
+            => throw error;
+
+        public override void WriteJson(JsonWriter writer, int value, JsonSerializer serializer)
+            => throw new NotSupportedException();
+    }
+
     [Fact]
     public async Task Constructor_BuffersRequestBody_UsingDefaultOptions()
     {
