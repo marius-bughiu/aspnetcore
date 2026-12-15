@@ -19,44 +19,20 @@ namespace Microsoft.AspNetCore.Mvc.Formatters;
 /// </summary>
 public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFormatterExceptionPolicy
 {
-    // A model's error callback can handle a propagating exception after MVC has
-    // exhausted its error budget. Make that decision final for this formatter read.
-    // Json.NET calls the typed methods directly, without necessarily calling Read.
-    private sealed class InputFormatterJsonReader(TextReader input) : JsonTextReader(input)
-    {
-        public bool Stopped { get; private set; }
-
-        public void StopReading()
-        {
-            Stopped = true;
-            SetToken(JsonToken.None);
-        }
-
-        public override bool Read() => !Stopped && base.Read();
-        public override bool? ReadAsBoolean() => Stopped ? null : base.ReadAsBoolean();
-        public override byte[]? ReadAsBytes() => Stopped ? null : base.ReadAsBytes();
-        public override DateTime? ReadAsDateTime() => Stopped ? null : base.ReadAsDateTime();
-        public override DateTimeOffset? ReadAsDateTimeOffset() => Stopped ? null : base.ReadAsDateTimeOffset();
-        public override decimal? ReadAsDecimal() => Stopped ? null : base.ReadAsDecimal();
-        public override double? ReadAsDouble() => Stopped ? null : base.ReadAsDouble();
-        public override int? ReadAsInt32() => Stopped ? null : base.ReadAsInt32();
-        public override string? ReadAsString() => Stopped ? null : base.ReadAsString();
-    }
-
-    // ReadAhead can replace the input reader with an independent, buffered JTokenReader.
-    // The error event must then unwind the serializer itself, not just stop the text reader.
-    private sealed class BufferedReadAbortedException : Exception
+    // Metadata handling and converters (including JSON Patch) can replace the original
+    // reader. Stop conversion at the serializer boundary, independent of the active reader.
+    private sealed class ModelStateLimitException : Exception
     {
     }
 
     private static bool IsInputError(Exception error)
         => error is JsonException or OverflowException or FormatException;
 
-    private static bool IsBufferedAbort(Exception error, BufferedReadAbortedException? abort)
+    private static bool IsLimitAbort(Exception error, ModelStateLimitException? abort)
     {
         // Json.NET 13.0.3 reports a new error thrown from an active error callback as
         // a context mismatch when there is an enclosing object (GetErrorContext).
-        // Only recognize that specific diagnostic during our own buffered unwind.
+        // Only recognize that specific diagnostic during our own limit abort.
         return abort is not null && (ReferenceEquals(error, abort) ||
             (error is InvalidOperationException { Message: "Current error context error is different to requested error." } &&
              error.Source == typeof(JsonSerializer).Assembly.GetName().Name));
@@ -182,20 +158,17 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
 
         var successful = true;
         ExceptionDispatchInfo? applicationError = null;
-        BufferedReadAbortedException? bufferedAbort = null;
-        bool readAhead;
+        ModelStateLimitException? limitAbort = null;
         object? model = null;
-        InputFormatterJsonReader jsonReader;
 
         using (var streamReader = context.ReaderFactory(readStream, encoding))
-        using (jsonReader = new InputFormatterJsonReader(streamReader))
         {
+            using var jsonReader = new JsonTextReader(streamReader);
             jsonReader.ArrayPool = _charPool;
             jsonReader.CloseInput = false;
 
             var type = context.ModelType;
             var jsonSerializer = CreateJsonSerializer(context);
-            readAhead = jsonSerializer.MetadataPropertyHandling == MetadataPropertyHandling.ReadAhead;
             jsonSerializer.Error += ErrorHandler;
 
             if (_jsonOptions.ReadJsonWithRequestCulture)
@@ -207,8 +180,7 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
             {
                 model = jsonSerializer.Deserialize(jsonReader, type);
             }
-            catch (Exception error) when (jsonReader.Stopped &&
-                (IsInputError(error) || IsBufferedAbort(error, bufferedAbort)))
+            catch (Exception error) when (IsLimitAbort(error, limitAbort))
             {
                 // ModelState owns the limit marker. Preserve any earlier application failure.
             }
@@ -267,14 +239,8 @@ public partial class NewtonsoftJsonInputFormatter : TextInputFormatter, IInputFo
                 // The limit may have changed since earlier errors were recorded.
                 // ModelState tracks whether it has already added the limit marker.
                 context.ModelState.TryAddModelError(string.Empty, eventArgs.ErrorContext.Error, context.Metadata);
-                jsonReader.StopReading();
-                if (readAhead)
-                {
-                    bufferedAbort = new BufferedReadAbortedException();
-                    throw bufferedAbort;
-                }
-
-                return;
+                limitAbort = new ModelStateLimitException();
+                throw limitAbort;
             }
 
             // The following addMember logic is intended to append the names of missing required properties to the

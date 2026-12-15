@@ -34,7 +34,7 @@ jobs:
       - name: Run the regression tests
         run: |
           dotnet test src/Mvc/Mvc.NewtonsoftJson/test/Microsoft.AspNetCore.Mvc.NewtonsoftJson.Test.csproj \
-            --filter 'FullyQualifiedName~.NewtonsoftJsonInputFormatterTest.&FullyQualifiedName!~JsonFormatter_EscapedKeys_SingleQuote' -m:2 \
+            --filter '(FullyQualifiedName~.NewtonsoftJsonInputFormatterTest.|FullyQualifiedName~.NewtonsoftJsonPatchInputFormatterTest.)&FullyQualifiedName!~JsonFormatter_EscapedKeys_SingleQuote' -m:2 \
             --logger 'trx;LogFileName=checks.trx' --results-directory "$RUNNER_TEMP/results"
       - name: Verify the expected cases passed
         shell: python
@@ -45,8 +45,9 @@ jobs:
           import xml.etree.ElementTree as ET
 
           expected = {
+              "ReadAsync_StopsThePatchConvertersBufferedReader": 4,
               "ReadAsync_RecordsTheLimitMarkerWhenTheBudgetIsLowered": 1,
-              "ReadAsync_StopsAfterMvcExhaustsBudgetEvenWhenParentHandlesError": 4,
+              "ReadAsync_StopsBeforeParentCanResumeAfterMvcExhaustsBudget": 4,
               "ReadAsync_PreservesAnEarlierApplicationErrorAtTheLimit": 2,
               "ReadAsync_RespectsAnExistingModelStateErrorLimit": 1,
               "ReadAsync_AllowUserCodeToHandleDeserializationErrors": 1,
@@ -62,5 +63,5 @@ jobs:
                   raise SystemExit(f"{name}: {case.attrib['outcome']}")
               passed[name.partition("(")[0].rsplit(".", 1)[-1]] += 1
               print(f"Passed {name}")
-          if sum(passed.values()) < 84 or any(passed[key] != count for key, count in expected.items()):
+          if sum(passed.values()) < 99 or any(passed[key] != count for key, count in expected.items()):
               raise SystemExit(f"Expected {expected}, received {dict(passed)}")

@@ -47,7 +47,7 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
     [InlineData(MetadataPropertyHandling.Default, true)]
     [InlineData(MetadataPropertyHandling.ReadAhead, false)]
     [InlineData(MetadataPropertyHandling.ReadAhead, true)]
-    public async Task ReadAsync_StopsAfterMvcExhaustsBudgetEvenWhenParentHandlesError(
+    public async Task ReadAsync_StopsBeforeParentCanResumeAfterMvcExhaustsBudget(
         MetadataPropertyHandling mode, bool applicationError)
     {
         // Use valid data and a controlled converter failure. A later property would
@@ -75,20 +75,8 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
         }
 
         Assert.Equal(1, converter.Calls);
-        if (mode == MetadataPropertyHandling.Default)
-        {
-            Assert.True(error.Data.Contains("HandledByParent"));
-            Assert.Equal(JsonToken.None, error.Data["BeforeTypedRead"]);
-            Assert.True(error.Data.Contains("TypedValue"));
-            Assert.Null(error.Data["TypedValue"]);
-            Assert.Equal(JsonToken.None, error.Data["AfterTypedRead"]);
-        }
-        else
-        {
-            // The buffered reader must unwind before a parent can resume it.
-            Assert.IsAssignableFrom<Newtonsoft.Json.Linq.JTokenReader>(error.Data["Reader"]);
-            Assert.False(error.Data.Contains("HandledByParent"));
-        }
+        Assert.False(error.Data.Contains("HandledByParent"));
+        Assert.Equal(mode == MetadataPropertyHandling.ReadAhead, error.Data["Reader"] is Newtonsoft.Json.Linq.JTokenReader);
     }
 
     private sealed class OrderWithErrorHandler
@@ -99,14 +87,7 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
         [OnError]
         internal void HandleError(System.Runtime.Serialization.StreamingContext context, ErrorContext error)
         {
-            if (error.Error.Data["Reader"] is JsonReader reader)
-            {
-                error.Error.Data["HandledByParent"] = true;
-                error.Error.Data["BeforeTypedRead"] = reader.TokenType;
-                error.Error.Data["TypedValue"] = reader.ReadAsInt32();
-                error.Error.Data["AfterTypedRead"] = reader.TokenType;
-            }
-
+            error.Error.Data["HandledByParent"] = true;
             error.Handled = true;
         }
     }
