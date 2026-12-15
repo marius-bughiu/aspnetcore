@@ -1,0 +1,69 @@
+name: Kestrel per-stream accounting
+
+on:
+  pull_request:
+    branches: [release/8.0]
+    paths: &inputs
+      - src/Servers/Kestrel/**
+      - eng/**
+      - global.json
+      - NuGet.config
+      - .github/workflows/test-kestrel-stream-accounting.yml
+  push:
+    branches: [release/8.0]
+    paths: *inputs
+
+permissions:
+  contents: read
+
+jobs:
+  kestrel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      DOTNET_INSTALL_DIR: ${{ github.workspace }}/.dotnet
+      YARN_IGNORE_ENGINES: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: |
+            8.0.131
+            8.0.134
+      - name: Generate project build files and compile repository tasks
+        run: |
+          dotnet msbuild eng/tools/GenerateFiles/GenerateFiles.csproj -restore -t:GenerateDirectoryBuildFiles
+          dotnet build eng/tools/RepoTasks/RepoTasks.csproj --configuration Release
+      - name: Compile the Kestrel microbenchmarks
+        run: dotnet build src/Servers/Kestrel/perf/Microbenchmarks/Microsoft.AspNetCore.Server.Kestrel.Microbenchmarks.csproj -m:2 -warnaserror
+      - name: Test clock-based accounting for both protocols
+        run: |
+          dotnet test src/Servers/Kestrel/Core/test/Microsoft.AspNetCore.Server.Kestrel.Core.Tests.csproj -m:2 \
+            --filter 'FullyQualifiedName~StreamRequestBodyDataRateLimiterTest|FullyQualifiedName~.TimeoutControlTests.|FullyQualifiedName~.MessageBodyTests.|FullyQualifiedName~.Http2FrameWriterTests.|FullyQualifiedName~.ConcurrentPipeWriterTests.|FullyQualifiedName~.HttpRequestStreamTests.|FullyQualifiedName~.HttpRequestPipeReaderTests.' \
+            --results-directory "$RUNNER_TEMP/results" --logger 'trx;LogFileName=accounting.trx'
+      - name: Test stream cancellation, sibling responses and connection reuse
+        run: |
+          dotnet test src/Servers/Kestrel/test/InMemory.FunctionalTests/InMemory.FunctionalTests.csproj -m:2 \
+            --filter 'FullyQualifiedName~.Http2TimeoutTests.|FullyQualifiedName~.Http3TimeoutTests.|FullyQualifiedName~.Http2StreamTests.|FullyQualifiedName~.Http3StreamTests.' \
+            --results-directory "$RUNNER_TEMP/results" --logger 'trx;LogFileName=connections.trx'
+      - name: Verify the selected regressions ran
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          suites = {
+              "accounting": ["BodyReaderRejectedAdvancePreservesOwnershipAndByteCount", "Http2BodyReaderReleasesBufferAfterSizeLimit", "Http3BodyReaderReleasesBufferAfterSizeLimit", "BodyReaderReturnsPipeMemoryAfterShutdownAdvance", "BodyReaderShutdownWakesPendingReadBeforeWriterCompletes"] + ["BodyReaderCopyKeepsPipeMemoryUntilDestinationFinishes", "BodyReaderCopyHoldsBodyThroughDestinationWrite", "BodyReaderPinsBodyBeforeProtocolCallbackCanDetachReader"] * 2 + ["BodyReaderRetainsReturnedBufferUntilAdvanceOrComplete"] * 4 + ["HttpRequestStreamTests.AbortWithErrorCausesCopyToAsyncToCancel", "HttpRequestPipeReaderTests.StopAcceptingReadsCausesReadToThrowObjectDisposedException", "HttpRequestStreamHoldsBodyUntilCopiedBytesAreAdvanced", "HttpRequestStreamCopyToHoldsBodyUntilDestinationWriteCompletes", "FlushCheckpointCompletesBeforeLaterBufferedWrites"] + ["SynchronousFlushCheckpointHonorsCancellation", "Http2FrameWriterTests.QueueCapacityRequestsOneConnectionAbort"] * 2 + ["TracksOnlyAwaitingReadsAcrossHeartbeatBoundaries"] * 2 + ["RequestBodyDataRateIsAveragedOverTimeSpentReadingRequestBody", "ShutdownAndLateReadCompletionStopTimingOnlyOnce", "Http2CompletedResponseCanBeReusedOnlyAfterItsReadFinishes", "Http3CacheReplacesTheStreamAndPipeDuringAPendingRead", "WriteWindowUpdate_UnsetsReservedBit"] + ["TracksPendingReadDuringContinueWithRateDisabled"] * 2,
+              "connections": ["Http2StreamTests.AbortAfterCompleteAsync_POSTWithResponseBodyAndTrailers_RequestBodyThrows", "Http3StreamTests.AbortAfterCompleteAsync_POSTWithResponseBodyAndTrailers_RequestBodyThrows", "LaterStreamErrorDoesNotReplaceFlushedReset", "TimeoutCollectionKeepsBlockedResetAfterStreamRemoval", "ConnectionResetBeforeTimeoutWorkerTracksItsOwnFlush"] + ["NormalCompletionBetweenTimeoutAndWorkerKeepsResetDeadline"] * 2 + ["Http2TimeoutTests.DATA_Received_TooSlowlyOnMultipleStreams_AbortsStreamAfterAdditiveRateTimeout", "Http2TimeoutTests.ResettingSelectedStream", "Http3TimeoutTests.ResettingSelectedStream", "Http2TimeoutTests.DATA_Received_", "Http3TimeoutTests.DATA_Received_", "Http2TimeoutTests.CancelPendingBodyReadAndRetryPausesTiming", "Http3TimeoutTests.CancelPendingBodyReadAndRetryPausesTiming", "BlockedOutputLimitsTheWaitForStreamReset", "ResetDeadlineRemainsLiveWhileWorkerWaitsForStream", "DelayedContinueKeepsCompletedStreamOutOfPool"] + ["ResetDeadlineSurvivesResponseCompletion"] * 2,
+          }
+          for suite, expected in suites.items():
+              path = Path(os.environ["RUNNER_TEMP"]) / "results" / (suite + ".trx")
+              results = ElementTree.parse(path).findall(".//{*}UnitTestResult")
+              assert all(result.get("outcome") == "Passed" for result in results)
+              names = [result.get("testName") for result in results]
+              for name in set(expected):
+                  assert sum(name in n for n in names) >= expected.count(name), names
