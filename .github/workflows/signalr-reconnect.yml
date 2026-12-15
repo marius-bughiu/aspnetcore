@@ -4,6 +4,7 @@ on:
     branches: [release/8.0]
     paths:
       - 'src/SignalR/common/Http.Connections/**'
+      - 'src/SignalR/common/Shared/**'
       - '.github/workflows/signalr-reconnect.yml'
 permissions:
   contents: read
