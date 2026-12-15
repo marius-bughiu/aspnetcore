@@ -19,9 +19,10 @@ base=$(read_version MicrosoftNETCoreAppRuntimewinx64Version)
 
 # The upstream build downloads a base runtime to produce and test its combined
 # redist. Use the public stable download for the repository's pinned dependency.
+# Use upstream CI logging for Yarn so a mutex wait stays a warning.
 ./eng/build.sh --configuration Release --arch x64 --restore --build --pack \
     --build-managed --build-nodejs --no-build-java --no-build-installers \
-    /p:BuildMainlyReferenceProviders=true /p:SkipTestBuild=true /p:DotNetUseShippingVersions=true /p:OfficialBuild=false \
+    /p:IgnoreYarnWarnings=true /p:BuildMainlyReferenceProviders=true /p:SkipTestBuild=true /p:DotNetUseShippingVersions=true /p:OfficialBuild=false \
     "/p:OfficialBuildId=$(git show -s --format=%cs HEAD | tr -d -).1" \
     "/p:DotNetRuntimeDownloadPath=Runtime/$base/dotnet-runtime-$base-linux-x64.tar.gz"
 
