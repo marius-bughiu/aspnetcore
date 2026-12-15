@@ -97,8 +97,8 @@ jobs:
           $atLimit = ('a' * 254) + $accent
           $expected = ('A' * 254) + [char]0x00C9
           foreach ($method in 'NormalizeName', 'NormalizeEmail') {
-            if ($normalizer.$method($atLimit) -cne $expected) { throw "$method returned the wrong composed key" }
-            if ($normalizer.$method('a' * 257) -cne ('A' * 257)) { throw "$method rejected the ASCII key" }
+            if (-not [string]::Equals($normalizer.$method($atLimit), $expected, [StringComparison]::Ordinal)) { throw "$method returned the wrong composed key" }
+            if (-not [string]::Equals($normalizer.$method('a' * 257), ('A' * 257), [StringComparison]::Ordinal)) { throw "$method rejected the ASCII key" }
             $errorSeen = $null
             try { $null = $normalizer.$method($atLimit + 'a') }
             catch { $errorSeen = $_.Exception.GetBaseException() }
