@@ -1,0 +1,88 @@
+name: ASP.NET Core servicing regressions
+on:
+  pull_request:
+    branches: [release/8.0]
+    paths:
+      - src/Identity/**
+      - src/Mvc/Mvc.Formatters.Xml/**
+      - src/Mvc/Mvc.NewtonsoftJson/**
+      - src/Grpc/JsonTranscoding/**
+      - src/Components/Server/**
+      - src/Servers/Kestrel/**
+      - .github/workflows/managed-servicing-regressions.yml
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    outputs:
+      projects: ${{ steps.changed.outputs.projects }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: changed
+        name: Select affected test projects
+        shell: python
+        run: |
+          import json, os, subprocess
+          paths = subprocess.check_output(["git", "diff", "--name-only", "-z", "HEAD^1", "HEAD"]).decode().split("\0")
+          projects = {
+              "Identity": ("src/Identity", "test/Identity.Test/Microsoft.AspNetCore.Identity.Test.csproj", "FullyQualifiedName~UpperInvariantLookupNormalizerTest"),
+              "XML": ("src/Mvc/Mvc.Formatters.Xml", "test/Microsoft.AspNetCore.Mvc.Formatters.Xml.Test.csproj", "FullyQualifiedName~XmlSerializerMvcOptionsSetupTest"),
+              "Newtonsoft.Json": ("src/Mvc/Mvc.NewtonsoftJson", "test/Microsoft.AspNetCore.Mvc.NewtonsoftJson.Test.csproj", "FullyQualifiedName~ReadAsync_RespectsAnExistingModelStateErrorLimit|FullyQualifiedName~ReadAsync_RecordsAnErrorWhenTheBudgetIsZero"),
+              "gRPC": ("src/Grpc/JsonTranscoding", "test/Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests/Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.csproj", "FullyQualifiedName~JsonConverterReadTests.Any"),
+              "Blazor": ("src/Components/Server", "test/Microsoft.AspNetCore.Components.Server.Tests.csproj", "FullyQualifiedName~RetiredBatchReturnsBufferAfterBothSendsComplete"),
+              "Kestrel": ("src/Servers/Kestrel", "Core/test/Microsoft.AspNetCore.Server.Kestrel.Core.Tests.csproj", "FullyQualifiedName~StreamRequestBodyDataRateLimiterTest|FullyQualifiedName~RequestBodyDataRateIsAveragedOverTimeSpentReadingRequestBody"),
+          }
+          changed = [name for name, (directory, _, _) in projects.items() if any(p.startswith(directory + "/") for p in paths)]
+          selected = [
+              {"name": name, "project": directory + "/" + project, "filter": test_filter}
+              for name, (directory, project, test_filter) in projects.items() if name in (changed or projects)
+          ]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("projects=" + json.dumps(selected), file=out)
+
+  test:
+    needs: select
+    name: .NET 8 ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.projects) }}
+    env:
+      DOTNET_INSTALL_DIR: ${{ github.workspace }}/.dotnet
+      YARN_IGNORE_ENGINES: 'true'
+      TEST_PROJECT: ${{ matrix.project }}
+      TEST_FILTER: ${{ matrix.filter }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: |
+            8.0.131
+            8.0.134
+      - name: Generate repository build metadata
+        run: dotnet msbuild eng/tools/GenerateFiles/GenerateFiles.csproj -restore -t:GenerateDirectoryBuildFiles
+      - name: Build repository tasks
+        run: dotnet build eng/tools/RepoTasks/RepoTasks.csproj --configuration Release
+      - name: Compile the transport fixtures
+        if: matrix.name == 'Kestrel'
+        run: dotnet build src/Servers/Kestrel/test/InMemory.FunctionalTests/InMemory.FunctionalTests.csproj -m:2
+      - name: Run the selected source tests
+        run: dotnet test "$TEST_PROJECT" --filter "$TEST_FILTER" -m:2 --logger 'trx;LogFileName=checks.trx' --results-directory "$RUNNER_TEMP/results"
+      - name: Require executed tests
+        shell: python
+        run: |
+          from pathlib import Path
+          import os, xml.etree.ElementTree as ET
+          result = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "results" / "checks.trx")
+          counters = result.find(".//{*}Counters").attrib
+          assert int(counters["total"]) > 0 and counters["total"] == counters["passed"], counters
