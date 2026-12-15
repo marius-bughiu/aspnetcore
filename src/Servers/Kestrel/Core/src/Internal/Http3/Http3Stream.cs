@@ -1008,7 +1008,8 @@ internal abstract partial class Http3Stream : HttpProtocol, IHttp3Stream, IHttpS
 
     protected override MessageBody CreateMessageBody()
     {
-        if (_messageBody != null)
+        // A late read continuation must never stop timing on the next request.
+        if (_messageBody is { StoppedWithPendingRead: false })
         {
             _messageBody.Reset();
         }

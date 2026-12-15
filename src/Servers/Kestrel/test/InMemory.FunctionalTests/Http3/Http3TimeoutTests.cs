@@ -17,6 +17,63 @@ namespace Microsoft.AspNetCore.Server.Kestrel.Core.Tests;
 public class Http3TimeoutTests : Http3TestBase
 {
     [Fact]
+    public async Task CancelPendingBodyReadAndRetryPausesTiming()
+    {
+        var rate = new MinDataRate(240, TimeSpan.FromSeconds(3));
+        _serviceContext.ServerOptions.Limits.MinRequestBodyDataRate = rate;
+        var started = new TaskCompletionSource<HttpContext>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task Application(HttpContext context)
+        {
+            started.SetResult(context);
+            return finish.Task;
+        }
+
+        Http3Api._timeoutControl.Initialize();
+        await Http3Api.InitializeConnectionAsync(Application);
+        var control = await Http3Api.GetInboundControlStream().DefaultTimeout();
+        await control.ExpectSettingsAsync().DefaultTimeout();
+        var stream = await Http3Api.CreateRequestStream(ReadRateRequestHeaders(1), endStream: false);
+        try
+        {
+            var context = await started.Task.DefaultTimeout();
+            var reader = context.Request.BodyReader;
+            using var cancellation = new CancellationTokenSource();
+            var pending = reader.ReadAsync(cancellation.Token).AsTask();
+            Assert.False(pending.IsCompleted);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending).DefaultTimeout();
+
+            var retry = reader.ReadAsync().AsTask();
+            Assert.False(retry.IsCompleted);
+            await stream.SendDataAsync(new byte[] { 42 }, endStream: false);
+            var result = await retry.DefaultTimeout();
+            Assert.False(result.IsCompleted);
+            Assert.Equal(1L, result.Buffer.Length);
+            Assert.Equal((byte)42, result.Buffer.FirstSpan[0]);
+            reader.AdvanceTo(result.Buffer.End);
+
+            // The application is working with the data it just read. No read is pending.
+            Http3Api.AdvanceTime(rate.GracePeriod + Heartbeat.Interval + Heartbeat.Interval);
+            _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Never);
+
+            await stream.SendDataAsync(Array.Empty<byte>(), endStream: true);
+            var end = await reader.ReadAsync().AsTask().DefaultTimeout();
+            Assert.True(end.IsCompleted);
+            Assert.True(end.Buffer.IsEmpty);
+            reader.AdvanceTo(end.Buffer.End);
+        }
+        finally
+        {
+            finish.TrySetResult();
+        }
+
+        var headers = await stream.ExpectHeadersAsync().DefaultTimeout();
+        Assert.Equal("200", headers[":status"]);
+        await stream.ExpectReceiveEndOfStream().DefaultTimeout();
+    }
+
+    [Fact]
     public async Task ResettingSelectedStreamPreservesSiblingAndNextRequest()
     {
         var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -401,6 +458,8 @@ public class Http3TimeoutTests : Http3TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
+        // The asynchronous abort can close application output before publishing its error code.
+        await requestStream.OnDisposedTask.DefaultTimeout();
         await requestStream.WaitForStreamErrorAsync(Http3ErrorCode.RequestCancelled);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();
@@ -594,6 +653,8 @@ public class Http3TimeoutTests : Http3TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
+        // The asynchronous abort can close application output before publishing its error code.
+        await requestStream.OnDisposedTask.DefaultTimeout();
         await requestStream.WaitForStreamErrorAsync(Http3ErrorCode.RequestCancelled);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();
@@ -645,7 +706,9 @@ public class Http3TimeoutTests : Http3TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
+        await requestStream1.OnDisposedTask.DefaultTimeout();
         await requestStream1.WaitForStreamErrorAsync(Http3ErrorCode.RequestCancelled);
+        await requestStream2.OnDisposedTask.DefaultTimeout();
         await requestStream2.WaitForStreamErrorAsync(Http3ErrorCode.RequestCancelled);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();
@@ -698,6 +761,7 @@ public class Http3TimeoutTests : Http3TestBase
 
         _mockTimeoutHandler.Verify(h => h.OnTimeout(TimeoutReason.ReadDataRate), Times.Once);
 
+        await requestStream2.OnDisposedTask.DefaultTimeout();
         await requestStream2.WaitForStreamErrorAsync(Http3ErrorCode.RequestCancelled);
 
         _mockTimeoutHandler.VerifyNoOtherCalls();

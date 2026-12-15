@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Globalization;
 using System.IO;
+using System.IO.Pipelines;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,6 +24,47 @@ namespace Microsoft.AspNetCore.Server.Kestrel.Core.Tests;
 
 public class MessageBodyTests : LoggedTest
 {
+    [Fact]
+    public async Task ShutdownAndLateReadCompletionStopTimingOnlyOnce()
+    {
+        var control = new Mock<ITimeoutControl>();
+        using var input = new TestInput(timeoutControl: control.Object);
+        var body = new PendingReadBody(input.Http1Connection);
+        var read = body.ReadAsync();
+        Assert.False(read.IsCompleted);
+        control.Verify(c => c.StartTimingRead(input.Http1Connection), Times.Once);
+
+        await body.StopAsync();
+        Assert.True(body.StoppedWithPendingRead);
+        body.Complete(null);
+        await read;
+        await body.StopAsync();
+
+        control.Verify(c => c.StopTimingRead(input.Http1Connection), Times.Once);
+        control.Verify(c => c.StopRequestBody(input.Http1Connection), Times.Once);
+        control.Verify(c => c.BytesRead(input.Http1Connection, It.IsAny<long>()), Times.Never);
+    }
+
+    private sealed class PendingReadBody(RequestProtocol context) : MessageBody(context)
+    {
+        private readonly TaskCompletionSource<ReadResult> _pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<ReadResult> ReadAsync(CancellationToken cancellationToken = default)
+        {
+            await TryStartAsync();
+            var result = await StartTimingReadAsync(new ValueTask<ReadResult>(_pending.Task), cancellationToken);
+            StopTimingRead(result.Buffer.Length);
+            return result;
+        }
+
+        public override void Complete(Exception exception)
+            => _pending.SetResult(new ReadResult(new ReadOnlySequence<byte>(new byte[1]), false, true));
+
+        public override void AdvanceTo(SequencePosition consumed, SequencePosition examined) => throw new NotSupportedException();
+        public override bool TryRead(out ReadResult readResult) => throw new NotSupportedException();
+        public override void CancelPendingRead() => throw new NotSupportedException();
+    }
+
     [Theory]
     [InlineData((int)HttpVersion.Http10)]
     [InlineData((int)HttpVersion.Http11)]

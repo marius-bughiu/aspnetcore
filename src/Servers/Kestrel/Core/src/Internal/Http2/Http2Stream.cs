@@ -87,6 +87,7 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
 
     public long? InputRemaining { get; internal set; }
 
+    internal bool OutputCompleted => _http2Output.CompletedResponse;
     public bool RequestBodyStarted { get; private set; }
     public bool EndStreamReceived => (_completionState & StreamCompletionFlags.EndStreamReceived) == StreamCompletionFlags.EndStreamReceived;
     private bool IsAborted => (_completionState & StreamCompletionFlags.Aborted) == StreamCompletionFlags.Aborted;
@@ -186,7 +187,8 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
             return MessageBody.ZeroContentLengthClose;
         }
 
-        if (_messageBody != null)
+        // A late read continuation must never stop timing on the next request.
+        if (_messageBody is { StoppedWithPendingRead: false })
         {
             _messageBody.Reset();
         }

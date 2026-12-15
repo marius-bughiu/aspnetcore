@@ -107,6 +107,7 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
     private readonly ConcurrentQueue<Http2Stream> _completedStreams = new ConcurrentQueue<Http2Stream>();
     // The heartbeat must hold a stream's identity stable while applying a timeout.
     private readonly object _streamLifetimeLock = new();
+    private Dictionary<int, long>? _pendingReadTimeoutResets;
     private readonly StreamCloseAwaitable _streamCompletionAwaitable = new StreamCloseAwaitable();
     private int _gracefulCloseInitiator;
     private int _isClosed;
@@ -240,6 +241,13 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
                     Debug.Assert(Limits.MinRequestBodyDataRate is not null);
                     Log.RequestBodyMinimumDataRateNotSatisfied(ConnectionId, stream.TraceIdentifier, Limits.MinRequestBodyDataRate.BytesPerSecond);
                     stream.ResetAndAbort(new ConnectionAbortedException(CoreStrings.BadRequest_RequestBodyTimeout), Http2ErrorCode.INTERNAL_ERROR);
+                    // A reset can be queued behind a blocked response flush. Bound the wait
+                    // even when normal response data-rate enforcement is disabled.
+                    if (!stream.OutputCompleted)
+                    {
+                        _pendingReadTimeoutResets ??= new();
+                        _pendingReadTimeoutResets.TryAdd(stream.StreamId, TimeProvider.GetTimestamp(Constants.RequestBodyDrainTimeout));
+                    }
                 }
             }
         }
@@ -1326,8 +1334,39 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
         }
     }
 
+    private bool HasExpiredReadTimeoutReset(long timestamp)
+    {
+        lock (_streamLifetimeLock)
+        {
+            if (_pendingReadTimeoutResets is null)
+            {
+                return false;
+            }
+
+            foreach (var (id, deadline) in _pendingReadTimeoutResets)
+            {
+                if (!_streams.TryGetValue(id, out var stream) || stream.OutputCompleted)
+                {
+                    _pendingReadTimeoutResets.Remove(id);
+                }
+                else if (timestamp >= deadline)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
     void IRequestProcessor.Tick(long timestamp)
     {
+        if (HasExpiredReadTimeoutReset(timestamp))
+        {
+            Abort(new ConnectionAbortedException(CoreStrings.BadRequest_RequestBodyTimeout));
+            return;
+        }
+
         Input.CancelPendingRead();
         // We count EYCs over a window of a given length to avoid flagging short-lived bursts.
         // At the end of each window, reset the count.
@@ -1390,6 +1429,7 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
     {
         lock (_streamLifetimeLock)
         {
+            _pendingReadTimeoutResets?.Remove(stream.StreamId);
             _streams.Remove(stream.StreamId);
         }
 
