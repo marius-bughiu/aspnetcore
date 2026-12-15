@@ -41,11 +41,9 @@ jobs:
         run: msbuild src/Servers/IIS/AspNetCoreModuleV2/OutOfProcessRequestHandler/OutOfProcessRequestHandler.vcxproj -restore -p:Configuration=Debug -p:Platform=x64 -nologo -v:minimal
       - name: Build the IIS Express functional test and its native assets
         run: msbuild $env:TEST_PROJECT -restore -m:2 -p:Configuration=Debug -p:UseIisNativeAssets=true -p:BuildNative=true -nologo -v:minimal
-      - name: Enable WebSockets for IIS
+      - name: Prepare the IIS Express schema for the built module
         shell: powershell
-        run: |
-          $feature = Install-WindowsFeature Web-WebSockets
-          if (-not $feature.Success) { throw 'IIS WebSocket feature installation failed' }
+        run: ./src/Servers/IIS/tools/update_schema.ps1
       - name: Verify the normal close against the built module
         run: |
           $results = Join-Path $env:RUNNER_TEMP ancm-test
