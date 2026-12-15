@@ -1,0 +1,107 @@
+name: Identity lookup normalization
+on:
+  pull_request:
+    branches: [release/8.0]
+    paths:
+      - 'src/Identity/**'
+      - '.github/workflows/test-identity-normalization-servicing.yml'
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: .NET 8 Identity lookup normalization
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      DOTNET_INSTALL_DIR: ${{ github.workspace }}/.dotnet
+      YARN_IGNORE_ENGINES: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.131
+            8.0.134
+      - name: Generate repository build metadata
+        run: dotnet msbuild eng/tools/GenerateFiles/GenerateFiles.csproj -restore -t:GenerateDirectoryBuildFiles
+      - name: Build repository tasks
+        run: dotnet build eng/tools/RepoTasks/RepoTasks.csproj --configuration Release
+      - name: Run the regression tests
+        run: |
+          dotnet test src/Identity/test/Identity.Test/Microsoft.AspNetCore.Identity.Test.csproj \
+            --configuration Release --filter 'FullyQualifiedName=Microsoft.AspNetCore.Identity.Test.UpperInvariantLookupNormalizerTest.NormalizationCompatibilityOptionAppliesToNamesAndEmails|FullyQualifiedName=Microsoft.AspNetCore.Identity.Test.UpperInvariantLookupNormalizerTest.NormalizesNamesAtTheDefaultUnicodeLengthLimit' -m:2 \
+            --logger 'trx;LogFileName=checks.trx' --results-directory "$RUNNER_TEMP/results"
+      - name: Verify the expected cases passed
+        shell: python
+        run: |
+          from collections import Counter
+          from pathlib import Path
+          import os
+          import xml.etree.ElementTree as ET
+
+          expected = {
+              "NormalizationCompatibilityOptionAppliesToNamesAndEmails": 6,
+              "NormalizesNamesAtTheDefaultUnicodeLengthLimit": 1,
+          }
+          results = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "results" / "checks.trx")
+          passed = Counter()
+          for case in results.findall(".//{*}UnitTestResult"):
+              name = case.attrib["testName"]
+              if case.attrib["outcome"] != "Passed":
+                  raise SystemExit(f"{name}: {case.attrib['outcome']}")
+              passed[name.partition("(")[0].rsplit(".", 1)[-1]] += 1
+              print(f"Passed {name}")
+          if passed != expected:
+              raise SystemExit(f"Expected {expected}, received {dict(passed)}")
+
+  legacy:
+    name: Identity Release ${{ matrix.framework }} on .NET Framework
+    runs-on: windows-2022
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [net462, netstandard2.0]
+    env:
+      PROJECT: src/Identity/Extensions.Core/src/Microsoft.Extensions.Identity.Core.csproj
+      FRAMEWORK: ${{ matrix.framework }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.131
+            8.0.134
+      - name: Generate repository build metadata
+        run: dotnet msbuild eng/tools/GenerateFiles/GenerateFiles.csproj -restore -t:GenerateDirectoryBuildFiles
+      - name: Build repository tasks
+        run: dotnet build eng/tools/RepoTasks/RepoTasks.csproj --configuration Release
+      - name: Build the selected release assembly
+        run: dotnet build $env:PROJECT --configuration Release --framework $env:FRAMEWORK -m:2
+      - name: Verify the release assembly on .NET Framework
+        shell: powershell
+        run: |
+          $target = (& dotnet msbuild $env:PROJECT -nologo -p:Configuration=Release "-p:TargetFramework=$env:FRAMEWORK" -getProperty:TargetPath | Select-Object -Last 1).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path $target).Path)
+          $type = $assembly.GetType('Microsoft.AspNetCore.Identity.UpperInvariantLookupNormalizer', $true)
+          $normalizer = [Activator]::CreateInstance($type)
+          $accent = 'e' + [char]0x0301
+          $atLimit = ('a' * 254) + $accent
+          $expected = ('A' * 254) + [char]0x00C9
+          foreach ($method in 'NormalizeName', 'NormalizeEmail') {
+            if (-not [string]::Equals($normalizer.$method($atLimit), $expected, [StringComparison]::Ordinal)) { throw "$method returned the wrong composed key" }
+            if (-not [string]::Equals($normalizer.$method('a' * 257), ('A' * 257), [StringComparison]::Ordinal)) { throw "$method rejected the ASCII key" }
+            $errorSeen = $null
+            try { $null = $normalizer.$method($atLimit + 'a') }
+            catch { $errorSeen = $_.Exception.GetBaseException() }
+            if ($errorSeen -isnot [InvalidOperationException]) { throw "$method failed to enforce the input limit" }
+          }
+          Write-Host "Verified both Identity APIs in $($assembly.Location) on CLR $([Environment]::Version)"
