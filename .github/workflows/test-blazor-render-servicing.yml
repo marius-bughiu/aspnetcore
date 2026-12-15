@@ -45,7 +45,7 @@ jobs:
 
           expected = {
               "RetiredBatchReturnsBufferAfterBothSendsComplete": 4,
-              "QueuedBatchesReleaseTheirOwnBuffersWhenCancellationReportsAnError": 2,
+              "QueuedBatchesReleaseTheirOwnBuffersWhenCancellationReportsAnError": 4,
           }
           results = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "results" / "checks.trx")
           passed = Counter()

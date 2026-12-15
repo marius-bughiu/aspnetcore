@@ -100,10 +100,20 @@ public class RemoteRendererTest
         }
     }
 
+    public enum QueueCompletionOrder
+    {
+        AcknowledgeThenDispose,
+        DisposeThenAcknowledge,
+        ConcurrentAcknowledgements,
+        ConcurrentAcknowledgementAndDisposal,
+    }
+
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task QueuedBatchesReleaseTheirOwnBuffersWhenCancellationReportsAnError(bool acknowledgeFirst)
+    [InlineData(QueueCompletionOrder.AcknowledgeThenDispose)]
+    [InlineData(QueueCompletionOrder.DisposeThenAcknowledge)]
+    [InlineData(QueueCompletionOrder.ConcurrentAcknowledgements)]
+    [InlineData(QueueCompletionOrder.ConcurrentAcknowledgementAndDisposal)]
+    public async Task QueuedBatchesReleaseTheirOwnBuffersWhenCancellationReportsAnError(QueueCompletionOrder order)
     {
         var pool = new Mock<ArrayPool<byte>>(MockBehavior.Strict);
         var firstBuffer = new byte[16];
@@ -138,16 +148,48 @@ public class RemoteRendererTest
         using var registration = writes[first.BatchId].Token.Register(() => throw callbackError);
         var errors = new List<Exception>();
         renderer.UnhandledException += (_, error) => errors.Add(error);
-        if (acknowledgeFirst)
+        Task AcknowledgeFirst() => renderer.OnRenderCompletedAsync(first.BatchId, null);
+        Task DisposeRenderer() => renderer.Dispatcher.InvokeAsync(renderer.Dispose);
+        if (order == QueueCompletionOrder.AcknowledgeThenDispose)
         {
-            await renderer.OnRenderCompletedAsync(first.BatchId, null);
+            await AcknowledgeFirst();
+            await DisposeRenderer();
+            Assert.True(first.CompletionSource.Task.IsCompletedSuccessfully);
+        }
+        else if (order == QueueCompletionOrder.DisposeThenAcknowledge)
+        {
+            await DisposeRenderer();
+            await AcknowledgeFirst();
+            Assert.True(first.CompletionSource.Task.IsCanceled);
+        }
+        else
+        {
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task AfterStartAsync(Func<Task> action)
+            {
+                await start.Task.ConfigureAwait(false);
+                await action();
+            }
+
+            var acknowledge = AfterStartAsync(AcknowledgeFirst);
+            var competing = order == QueueCompletionOrder.ConcurrentAcknowledgements
+                ? AfterStartAsync(() => renderer.OnRenderCompletedAsync(second.BatchId, null))
+                : AfterStartAsync(DisposeRenderer);
+            start.SetResult();
+            await Task.WhenAll(acknowledge, competing).WaitAsync(Timeout);
         }
 
-        await renderer.Dispatcher.InvokeAsync(renderer.Dispose);
-        await renderer.OnRenderCompletedAsync(first.BatchId, null);
-        Assert.Equal(acknowledgeFirst, first.CompletionSource.Task.IsCompletedSuccessfully);
-        Assert.Equal(!acknowledgeFirst, first.CompletionSource.Task.IsCanceled);
-        Assert.True(second.CompletionSource.Task.IsCanceled);
+        if (order == QueueCompletionOrder.ConcurrentAcknowledgements)
+        {
+            Assert.True(first.CompletionSource.Task.IsCompletedSuccessfully);
+            Assert.True(second.CompletionSource.Task.IsCompletedSuccessfully);
+        }
+        else
+        {
+            Assert.True(first.CompletionSource.Task.IsCompletedSuccessfully || first.CompletionSource.Task.IsCanceled);
+            Assert.True(second.CompletionSource.Task.IsCanceled);
+        }
+        Assert.Empty(renderer._unacknowledgedRenderBatches);
         var reported = Assert.IsType<AggregateException>(Assert.Single(errors));
         Assert.Same(callbackError, Assert.Single(reported.InnerExceptions));
         Assert.False(firstReturned.Task.IsCompleted);
