@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Grpc.JsonTranscoding.Internal.Json;
 using Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.Infrastructure;
 using Transcoding;
 using Xunit.Abstractions;
+using ProtobufAny = Google.Protobuf.WellKnownTypes.Any;
 
 namespace Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests;
 
@@ -40,6 +41,26 @@ public class JsonConverterReadTests
         var result = JsonSerializer.Deserialize<Any>(source, options);
 
         Assert.Equal(42, result!.Unpack<Int32Value>().Value);
+    }
+
+    [Fact]
+    public void Any_RoundTripsGreetingWithAnEmbeddedRequest()
+    {
+        var greeting = new HelloReply
+        {
+            Message = "Hello!",
+            AnyMessage = ProtobufAny.Pack(new HelloRequest { Name = "Avery" }),
+        };
+        var registry = new DescriptorRegistry();
+        registry.RegisterFileDescriptor(AnyReflection.Descriptor);
+        var options = CreateSerializerOptions(null, TypeRegistry.FromFiles(HelloReply.Descriptor.File), registry);
+
+        var json = JsonSerializer.SerializeToUtf8Bytes(ProtobufAny.Pack(greeting), options);
+        var outer = JsonSerializer.Deserialize<ProtobufAny>(json, options);
+        var reply = outer!.Unpack<HelloReply>();
+
+        Assert.Equal("Hello!", reply.Message);
+        Assert.Equal("Avery", reply.AnyMessage.Unpack<HelloRequest>().Name);
     }
 
     [Fact]
