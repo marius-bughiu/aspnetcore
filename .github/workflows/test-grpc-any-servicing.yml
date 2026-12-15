@@ -1,0 +1,65 @@
+name: gRPC JSON Any conversion
+on:
+  pull_request:
+    branches: [release/8.0]
+    paths:
+      - 'src/Grpc/JsonTranscoding/**'
+      - '.github/workflows/test-grpc-any-servicing.yml'
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: .NET 8 gRPC JSON Any conversion
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      DOTNET_INSTALL_DIR: ${{ github.workspace }}/.dotnet
+      YARN_IGNORE_ENGINES: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.131
+            8.0.134
+      - name: Generate repository build metadata
+        run: dotnet msbuild eng/tools/GenerateFiles/GenerateFiles.csproj -restore -t:GenerateDirectoryBuildFiles
+      - name: Build repository tasks
+        run: dotnet build eng/tools/RepoTasks/RepoTasks.csproj --configuration Release
+      - name: Run the regression tests
+        run: |
+          dotnet test src/Grpc/JsonTranscoding/test/Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests/Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.csproj \
+            --filter 'FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_DeserializesWrapperFromTheOriginalInput|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_RoundTripsGreetingWithAnEmbeddedRequest|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_ReadsOneCompleteMessageFromANonFinalBlock|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_ReadsApplicationFieldsAcrossShortStreamReads|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_ReadsWellKnownValueBeforeTypeMetadata|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_WellKnownType_Timestamp|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_WellKnownType_Int32' -m:2 \
+            --logger 'trx;LogFileName=checks.trx' --results-directory "$RUNNER_TEMP/results"
+      - name: Verify the expected cases passed
+        shell: python
+        run: |
+          from collections import Counter
+          from pathlib import Path
+          import os
+          import xml.etree.ElementTree as ET
+
+          expected = {
+              "Any_DeserializesWrapperFromTheOriginalInput": 2,
+              "Any_RoundTripsGreetingWithAnEmbeddedRequest": 1,
+              "Any_ReadsOneCompleteMessageFromANonFinalBlock": 1,
+              "Any_ReadsApplicationFieldsAcrossShortStreamReads": 1,
+              "Any_ReadsWellKnownValueBeforeTypeMetadata": 1,
+              "Any": 1,
+              "Any_WellKnownType_Timestamp": 1,
+              "Any_WellKnownType_Int32": 1,
+          }
+          results = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "results" / "checks.trx")
+          passed = Counter()
+          for case in results.findall(".//{*}UnitTestResult"):
+              name = case.attrib["testName"]
+              if case.attrib["outcome"] != "Passed":
+                  raise SystemExit(f"{name}: {case.attrib['outcome']}")
+              passed[name.partition("(")[0].rsplit(".", 1)[-1]] += 1
+              print(f"Passed {name}")
+          if passed != expected:
+              raise SystemExit(f"Expected {expected}, received {dict(passed)}")
