@@ -24,6 +24,25 @@ public class NewtonsoftJsonInputFormatterTest : JsonInputFormatterTestBase
     private readonly JsonSerializerSettings _serializerSettings = new JsonSerializerSettings();
 
     [Fact]
+    public async Task ReadAsync_RecordsTheLimitMarkerWhenTheBudgetIsLowered()
+    {
+        var settings = new JsonSerializerSettings();
+        settings.Converters.Add(new FailingIntConverter(new FormatException()));
+        var formatter = CreateFormatter(settings);
+        var context = CreateInputFormatterContext(typeof(int), GetHttpContext(Encoding.UTF8.GetBytes("42")));
+        context.ModelState.AddModelError("earlier", "Earlier validation error.");
+        context.ModelState.MaxAllowedErrors = 1;
+        Assert.True(context.ModelState.HasReachedMaxErrors);
+        Assert.False(context.ModelState.ContainsKey(string.Empty));
+
+        var result = await formatter.ReadAsync(context);
+
+        Assert.True(result.HasError);
+        Assert.IsType<TooManyModelErrorsException>(Assert.Single(context.ModelState[string.Empty].Errors).Exception);
+        Assert.Equal("Earlier validation error.", Assert.Single(context.ModelState["earlier"].Errors).ErrorMessage);
+    }
+
+    [Fact]
     public async Task ReadAsync_StopsAfterMvcExhaustsBudgetEvenWhenParentHandlesError()
     {
         // Use valid data and a controlled converter failure. A later property would

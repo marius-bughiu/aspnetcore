@@ -45,6 +45,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           expected = {
+              "ReadAsync_RecordsTheLimitMarkerWhenTheBudgetIsLowered": 1,
               "ReadAsync_StopsAfterMvcExhaustsBudgetEvenWhenParentHandlesError": 1,
               "ReadAsync_RespectsAnExistingModelStateErrorLimit": 1,
               "ReadAsync_AllowUserCodeToHandleDeserializationErrors": 1,
@@ -60,5 +61,5 @@ jobs:
                   raise SystemExit(f"{name}: {case.attrib['outcome']}")
               passed[name.partition("(")[0].rsplit(".", 1)[-1]] += 1
               print(f"Passed {name}")
-          if sum(passed.values()) < 78 or any(passed[key] != count for key, count in expected.items()):
+          if sum(passed.values()) < 79 or any(passed[key] != count for key, count in expected.items()):
               raise SystemExit(f"Expected {expected}, received {dict(passed)}")
