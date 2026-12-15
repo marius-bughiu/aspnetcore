@@ -108,7 +108,7 @@ public class RemoteRendererTest
         var batch = new RemoteRenderer.UnacknowledgedRenderBatch(2, data, new TaskCompletionSource(),
             Microsoft.Extensions.Internal.ValueStopwatch.StartNew());
         var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task observed = null;
+        var observed = Task.CompletedTask;
         var client = new Mock<IClientProxy>(MockBehavior.Strict);
         client.Setup(c => c.SendCoreAsync("JS.RenderBatch", It.IsAny<object[]>(), It.IsAny<CancellationToken>()))
             .Returns(() =>
