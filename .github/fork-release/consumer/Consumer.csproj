@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NuGetAudit>false</NuGetAudit>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <KnownFrameworkReference Update="Microsoft.AspNetCore.App" TargetingPackVersion="$(TrainVersion)" />
+    <PackageReference Include="Forever.Microsoft.AspNetCore.Mvc.NewtonsoftJson" Version="[$(TrainVersion)]" />
+    <PackageReference Include="Forever.Microsoft.AspNetCore.Grpc.JsonTranscoding" Version="[$(TrainVersion)]" />
+  </ItemGroup>
+  <Target Name="SaveReferences" AfterTargets="ResolveReferences">
+    <WriteLinesToFile File="$(IntermediateOutputPath)compile-references.txt" Lines="@(ReferencePath->'%(FullPath)')" Overwrite="true" />
+  </Target>
+</Project>
