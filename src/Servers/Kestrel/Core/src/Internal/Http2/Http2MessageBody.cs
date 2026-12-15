@@ -74,7 +74,9 @@ internal sealed class Http2MessageBody : MessageBody
 
     public override bool TryRead(out ReadResult readResult)
     {
+        ThrowIfRequestReaderClosed();
         TryStartAsync();
+        ThrowIfRequestReaderClosed();
 
         var hasResult = _context.RequestBodyPipe.Reader.TryRead(out readResult);
 
@@ -99,7 +101,9 @@ internal sealed class Http2MessageBody : MessageBody
         BeginRead();
         try
         {
+            ThrowIfRequestReaderClosed();
             await TryStartAsync();
+            ThrowIfRequestReaderClosed();
 
             long bytesRead = 0;
             try
@@ -107,6 +111,7 @@ internal sealed class Http2MessageBody : MessageBody
                 var readAwaitable = _context.RequestBodyPipe.Reader.ReadAsync(cancellationToken);
 
                 _readResult = await StartTimingReadAsync(readAwaitable, cancellationToken);
+                ThrowIfRequestReaderClosed();
                 bytesRead = _readResult.Buffer.Length;
             }
             catch (ConnectionAbortedException ex)
@@ -135,13 +140,7 @@ internal sealed class Http2MessageBody : MessageBody
     public override void Complete(Exception? exception)
     {
         _context.ReportApplicationError(exception);
-        _context.RequestBodyPipe.Reader.Complete();
-    }
-
-    public override ValueTask CompleteAsync(Exception? exception)
-    {
-        _context.ReportApplicationError(exception);
-        return _context.RequestBodyPipe.Reader.CompleteAsync();
+        CompleteReader(_context.RequestBodyPipe.Reader);
     }
 
     public override void CancelPendingRead()
@@ -156,7 +155,7 @@ internal sealed class Http2MessageBody : MessageBody
             return default;
         }
 
-        _context.RequestBodyPipe.Reader.Complete();
+        CompleteReader(_context.RequestBodyPipe.Reader);
 
         return default;
     }

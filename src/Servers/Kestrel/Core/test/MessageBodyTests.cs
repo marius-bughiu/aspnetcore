@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http2;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http2.FlowControl;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http3;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Infrastructure;
 using Microsoft.AspNetCore.Testing;
@@ -296,6 +297,157 @@ public class MessageBodyTests : LoggedTest
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BodyReaderCopyKeepsPipeMemoryUntilDestinationFinishes(bool toPipe)
+    {
+        using var pool = new ObservedRequestBodyPool();
+        var (protocol, body, _, reader) = CreateHttp3RequestStream(pool);
+        var (sibling, siblingBody, _, siblingReader) = CreateHttp3RequestStream(pool);
+        var payload = new byte[] { 1, 2 };
+        var rental = pool.WriteBody(protocol.RequestBodyPipe.Writer, payload);
+        await protocol.RequestBodyPipe.Writer.CompleteAsync();
+        var siblingRental = pool.WriteBody(sibling.RequestBodyPipe.Writer, new byte[] { 3 });
+        await sibling.RequestBodyPipe.Writer.CompleteAsync();
+        var siblingResult = await siblingReader.ReadAsync();
+
+        using var destination = new DelayedWriteStream();
+        var writer = PipeWriter.Create(destination, new StreamPipeWriterOptions(leaveOpen: true));
+        var copy = toPipe ? reader.CopyToAsync(writer) : reader.CopyToAsync(destination);
+        try
+        {
+            await destination.WriteStarted.Task.DefaultTimeout();
+            reader.StopAcceptingReads();
+            await body.StopAsync().AsTask().DefaultTimeout();
+            Assert.True(body.HasPendingRead);
+            Assert.False(copy.IsCompleted);
+            Assert.False(rental.IsCompleted);
+        }
+        finally
+        {
+            destination.Resume.TrySetResult();
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => copy.DefaultTimeout());
+            await writer.CompleteAsync();
+        }
+
+        Assert.Equal(payload, destination.ToArray());
+        await rental.DefaultTimeout();
+        Assert.False(body.HasPendingRead);
+        Assert.Throws<InvalidOperationException>(() => protocol.RequestBodyPipe.Reader.TryRead(out _));
+
+        Assert.False(siblingRental.IsCompleted);
+        Assert.True(siblingBody.HasPendingRead);
+        Assert.Equal(new byte[] { 3 }, siblingResult.Buffer.ToArray());
+        siblingReader.AdvanceTo(siblingResult.Buffer.End);
+        await siblingBody.StopAsync();
+        await siblingRental.DefaultTimeout();
+        Assert.False(siblingBody.HasPendingRead);
+    }
+
+    [Fact]
+    public async Task BodyReaderShutdownWakesPendingReadBeforeWriterCompletes()
+    {
+        var (protocol, body, _, reader) = CreateHttp3RequestStream();
+        var pending = reader.ReadAsync().AsTask();
+        Assert.False(pending.IsCompleted);
+
+        reader.StopAcceptingReads();
+        await body.StopAsync().AsTask().DefaultTimeout();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pending.DefaultTimeout());
+        Assert.False(body.HasPendingRead);
+        Assert.Throws<InvalidOperationException>(() => protocol.RequestBodyPipe.Reader.TryRead(out _));
+        await protocol.RequestBodyPipe.Writer.CompleteAsync();
+    }
+
+    [Fact]
+    public async Task BodyReaderReturnsPipeMemoryAfterShutdownAdvance()
+    {
+        using var pool = new ObservedRequestBodyPool();
+        var service = TestContextFactory.CreateServiceContext(new KestrelServerOptions());
+        var output = new Pipe();
+        var writer = new Http2FrameWriter(output.Writer, new DefaultConnectionContext(), null, 1,
+            Mock.Of<ITimeoutControl>(), null, "test", MemoryPool<byte>.Shared, service);
+        var protocol = new TestHttp2Stream();
+        protocol.Initialize(TestContextFactory.CreateHttp2StreamContext(streamId: 1, frameWriter: writer,
+            serviceContext: service, memoryPool: pool, timeoutControl: Mock.Of<ITimeoutControl>(),
+            connectionInputFlowControl: new InputFlowControl(Http2PeerSettings.DefaultInitialWindowSize,
+                Http2PeerSettings.DefaultInitialWindowSize / 2)));
+        protocol.MinRequestBodyDataRate = null;
+        protocol.HttpResponseControl = Mock.Of<IHttpResponseControl>();
+        var body = protocol.CreateBody();
+        var reader = new HttpRequestPipeReader();
+        reader.StartAcceptingReads(body);
+        var payload = new byte[] { 4, 5 };
+        var data = new Http2Frame();
+        data.PrepareData(streamId: 1);
+        data.PayloadLength = payload.Length;
+        data.DataFlags = Http2DataFrameFlags.END_STREAM;
+        try
+        {
+            await protocol.OnDataAsync(data, new ReadOnlySequence<byte>(payload));
+            var result = await reader.ReadAsync();
+            var rental = pool.WhenReturned(result.Buffer.First);
+            var end = result.Buffer.End;
+            reader.StopAcceptingReads();
+            protocol.CompleteStream(errored: false);
+
+            Assert.True(body.HasPendingRead);
+            Assert.False(rental.IsCompleted);
+            Assert.Equal(payload, result.Buffer.ToArray());
+            Assert.Throws<ObjectDisposedException>(() => reader.AdvanceTo(end));
+            await rental.DefaultTimeout();
+            Assert.False(body.HasPendingRead);
+            Assert.Throws<InvalidOperationException>(() => protocol.RequestBodyPipe.Reader.TryRead(out _));
+        }
+        finally
+        {
+            await writer.ShutdownAsync().DefaultTimeout();
+            await output.Writer.CompleteAsync();
+            await output.Reader.CompleteAsync();
+        }
+    }
+
+    private sealed class ObservedRequestBodyPool : MemoryPool<byte>
+    {
+        private Rental _lastRental;
+
+        public override int MaxBufferSize => 4096;
+
+        // Each rental has its own array and return signal. Tests observe disposal of the exact source
+        // segment without recycling bytes or depending on when the scheduler runs a completion callback.
+        public override IMemoryOwner<byte> Rent(int minBufferSize = -1)
+        {
+            _lastRental = new Rental(new byte[MaxBufferSize]);
+            return _lastRental;
+        }
+
+        public Task WriteBody(PipeWriter writer, byte[] bytes)
+        {
+            var memory = writer.GetMemory(bytes.Length).Slice(0, bytes.Length);
+            var returned = WhenReturned(memory);
+            bytes.AsMemory().CopyTo(memory);
+            writer.Advance(bytes.Length);
+            return returned;
+        }
+
+        public Task WhenReturned(ReadOnlyMemory<byte> memory)
+        {
+            var rental = _lastRental;
+            Assert.True(memory.Equals((ReadOnlyMemory<byte>)rental.Memory.Slice(0, memory.Length)));
+            return rental.Returned.Task;
+        }
+
+        protected override void Dispose(bool disposing) { }
+
+        private sealed class Rental(byte[] bytes) : IMemoryOwner<byte>
+        {
+            public Memory<byte> Memory => bytes;
+            public TaskCompletionSource Returned { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public void Dispose() => Returned.SetResult();
+        }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
@@ -401,7 +553,7 @@ public class MessageBodyTests : LoggedTest
         await body.StopAsync();
     }
 
-    private static (TestHttp3Stream, MessageBody, HttpRequestStream, HttpRequestPipeReader) CreateHttp3RequestStream()
+    private static (TestHttp3Stream, MessageBody, HttpRequestStream, HttpRequestPipeReader) CreateHttp3RequestStream(MemoryPool<byte> memoryPool = null)
     {
         var features = new FeatureCollection();
         features.Set(Mock.Of<IStreamIdFeature>());
@@ -411,7 +563,7 @@ public class MessageBodyTests : LoggedTest
         features.Set(Mock.Of<IConnectionMetricsContextFeature>());
         var context = TestContextFactory.CreateHttp3StreamContext(
             transport: DuplexPipe.CreateConnectionPair(new PipeOptions(), new PipeOptions()).Application,
-            connectionFeatures: features, timeoutControl: Mock.Of<ITimeoutControl>());
+            connectionFeatures: features, memoryPool: memoryPool, timeoutControl: Mock.Of<ITimeoutControl>());
         var protocol = new TestHttp3Stream();
         protocol.Initialize(context);
         protocol.MinRequestBodyDataRate = null;

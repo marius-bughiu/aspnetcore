@@ -26,8 +26,88 @@ internal abstract class MessageBody
     // Stream pooling must account for the entire asynchronous read, from a pending 100-continue through copying and advancing its buffer.
     internal bool HasPendingRead => Volatile.Read(ref _pendingReads) != 0;
 
-    internal void BeginRead() => Interlocked.Increment(ref _pendingReads);
-    internal void EndRead() => Interlocked.Decrement(ref _pendingReads);
+    private volatile bool _readerClosed;
+    private PipeReader? _readerToComplete;
+
+    internal void BeginRead()
+    {
+        lock (_timingLock)
+        {
+            _pendingReads++;
+        }
+    }
+
+    internal void EndRead()
+    {
+        PipeReader reader;
+        lock (_timingLock)
+        {
+            Debug.Assert(_pendingReads > 0);
+            if (_pendingReads != 1 || _readerToComplete is null)
+            {
+                _pendingReads--;
+                return;
+            }
+
+            // Keep the final reference visible to the stream pool until the pipe has
+            // returned its segments. Pipe callbacks must run outside this lock.
+            reader = _readerToComplete;
+            _readerToComplete = null;
+        }
+
+        try
+        {
+            reader.Complete();
+        }
+        finally
+        {
+            lock (_timingLock)
+            {
+                _pendingReads--;
+            }
+        }
+    }
+
+    internal void CompleteReader(PipeReader reader)
+    {
+        // Stream shutdown can precede the first read starting its timer.
+        TryStop();
+
+        bool wakeReader;
+        lock (_timingLock)
+        {
+            if (_readerClosed)
+            {
+                return;
+            }
+
+            _readerClosed = true;
+            _readerToComplete = reader;
+            // Keep cancellation itself inside the reader lifetime. The callback can
+            // release a pending read synchronously, including the last buffer owner.
+            wakeReader = _pendingReads++ != 0;
+        }
+
+        try
+        {
+            if (wakeReader)
+            {
+                reader.CancelPendingRead();
+            }
+        }
+        finally
+        {
+            EndRead();
+        }
+    }
+
+    protected void ThrowIfRequestReaderClosed()
+    {
+        if (_readerClosed)
+        {
+            throw new InvalidOperationException("Reading is not allowed after the reader was completed.");
+        }
+    }
 
     private bool _timingEnabled;
     private bool _backpressure;
@@ -107,6 +187,8 @@ internal abstract class MessageBody
     public virtual void Reset()
     {
         Debug.Assert(!HasPendingRead);
+        Debug.Assert(_readerToComplete is null);
+        _readerClosed = false;
         _send100Continue = true;
         _observedBytes = 0;
         _stopped = false;

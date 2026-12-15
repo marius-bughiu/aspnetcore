@@ -167,7 +167,18 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
 
             _http2Output.Complete();
 
-            RequestBodyPipe.Reader.Complete();
+            // The public reader is detached before stream completion. A delayed read
+            // or copy can still own the pipe buffers after the application has returned.
+            if (_messageBody?.HasPendingRead == true)
+            {
+                _messageBody.CompleteReader(RequestBodyPipe.Reader);
+            }
+            else
+            {
+                // Empty or rejected requests can reuse a pipe without activating the
+                // cached message body for this request.
+                RequestBodyPipe.Reader.Complete();
+            }
 
             // The app can no longer read any more of the request body, so return any bytes that weren't read to the
             // connection's flow-control window.

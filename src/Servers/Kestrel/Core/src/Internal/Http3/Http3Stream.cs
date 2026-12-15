@@ -606,6 +606,17 @@ internal abstract partial class Http3Stream : HttpProtocol, IHttp3Stream, IHttpS
 
         _http3Output.Complete();
 
+        // A registered read can be preempted before HasStartedConsumingRequestBody
+        // is set, in which case HttpProtocol skipped MessageBody.StopAsync.
+        if (_messageBody?.HasPendingRead == true)
+        {
+            _messageBody.CompleteReader(RequestBodyPipe.Reader);
+        }
+        else
+        {
+            RequestBodyPipe.Reader.Complete();
+        }
+
         // Stream will be pooled after app completed.
         // Wait to signal app completed after any potential aborts on the stream.
         _appCompletedTaskSource.SetResult(null);
