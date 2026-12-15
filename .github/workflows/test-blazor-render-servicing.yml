@@ -4,6 +4,8 @@ on:
     branches: [release/8.0]
     paths:
       - 'src/Components/Server/**'
+      - 'src/SignalR/common/Shared/MessageBuffer.cs'
+      - 'src/SignalR/server/SignalR/test/Internal/MessageBufferTests.cs'
       - '.github/workflows/test-blazor-render-servicing.yml'
 permissions:
   contents: read
@@ -35,6 +37,11 @@ jobs:
           dotnet test src/Components/Server/test/Microsoft.AspNetCore.Components.Server.Tests.csproj \
             --configuration Release --filter 'FullyQualifiedName=Microsoft.AspNetCore.Components.Web.Rendering.RemoteRendererTest.SendTracksPendingWorkBeforeCallingTheClient|FullyQualifiedName=Microsoft.AspNetCore.Components.Web.Rendering.RemoteRendererTest.RetiredBatchReturnsBufferAfterBothSendsComplete|FullyQualifiedName=Microsoft.AspNetCore.Components.Web.Rendering.RemoteRendererTest.QueuedBatchesReleaseTheirOwnBuffersWhenCancellationReportsAnError' -m:2 \
             --logger 'trx;LogFileName=checks.trx' --results-directory "$RUNNER_TEMP/results"
+      - name: Check stateful reconnect sequencing
+        run: |
+          dotnet test src/SignalR/server/SignalR/test/Microsoft.AspNetCore.SignalR.Tests.csproj \
+            --configuration Release --filter 'FullyQualifiedName=Microsoft.AspNetCore.SignalR.Tests.Internal.MessageBufferTests.CanceledWriteLeavesNewConnectionAtItsInitialSequence|FullyQualifiedName=Microsoft.AspNetCore.SignalR.Tests.Internal.MessageBufferTests.SequencedWriteAdvancesItsBytesBeforeFlushing|FullyQualifiedName=Microsoft.AspNetCore.SignalR.Tests.Internal.MessageBufferTests.UnAckedSerializedMessageResentOnReconnect' -m:2 \
+            --logger 'trx;LogFileName=transport.trx' --results-directory "$RUNNER_TEMP/results"
       - name: Verify the expected cases passed
         shell: python
         run: |
@@ -44,17 +51,21 @@ jobs:
           import xml.etree.ElementTree as ET
 
           expected = {
+              "CanceledWriteLeavesNewConnectionAtItsInitialSequence": 1,
+              "SequencedWriteAdvancesItsBytesBeforeFlushing": 1,
+              "UnAckedSerializedMessageResentOnReconnect": 1,
               "SendTracksPendingWorkBeforeCallingTheClient": 1,
               "RetiredBatchReturnsBufferAfterBothSendsComplete": 4,
               "QueuedBatchesReleaseTheirOwnBuffersWhenCancellationReportsAnError": 4,
           }
-          results = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "results" / "checks.trx")
           passed = Counter()
-          for case in results.findall(".//{*}UnitTestResult"):
-              name = case.attrib["testName"]
-              if case.attrib["outcome"] != "Passed":
-                  raise SystemExit(f"{name}: {case.attrib['outcome']}")
-              passed[name.partition("(")[0].rsplit(".", 1)[-1]] += 1
-              print(f"Passed {name}")
+          for filename in ("checks.trx", "transport.trx"):
+              results = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "results" / filename)
+              for case in results.findall(".//{*}UnitTestResult"):
+                  name = case.attrib["testName"]
+                  if case.attrib["outcome"] != "Passed":
+                      raise SystemExit(f"{name}: {case.attrib['outcome']}")
+                  passed[name.partition("(")[0].rsplit(".", 1)[-1]] += 1
+                  print(f"Passed {name}")
           if passed != expected:
               raise SystemExit(f"Expected {expected}, received {dict(passed)}")

@@ -16,6 +16,47 @@ namespace Microsoft.AspNetCore.SignalR.Tests.Internal;
 public class MessageBufferTests
 {
     [Fact]
+    public async Task CanceledWriteLeavesNewConnectionAtItsInitialSequence()
+    {
+        var protocol = new JsonHubProtocol();
+        var connection = new TestConnectionContext();
+        var pipes = DuplexPipe.CreateConnectionPair(new PipeOptions(), new PipeOptions());
+        connection.Transport = pipes.Transport;
+        using var buffer = new MessageBuffer(connection, protocol, bufferLimit: 1000, NullLogger.Instance);
+
+        var token = new CancellationToken(canceled: true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            buffer.WriteAsync(new StreamItemMessage("sample", 1), token).AsTask());
+
+        DuplexPipe.UpdateConnectionPair(ref pipes, connection);
+        await buffer.ResendAsync(pipes.Transport.Output).DefaultTimeout();
+        var result = await pipes.Application.Input.ReadAsync().DefaultTimeout();
+        var bytes = result.Buffer;
+        Assert.True(protocol.TryParseMessage(ref bytes, new TestBinder(), out var message));
+        Assert.Equal(1, Assert.IsType<SequenceMessage>(message).SequenceId);
+        Assert.True(bytes.IsEmpty);
+        pipes.Application.Input.AdvanceTo(bytes.End);
+    }
+
+    [Fact]
+    public async Task SequencedWriteAdvancesItsBytesBeforeFlushing()
+    {
+        var protocol = new JsonHubProtocol();
+        var pipe = new Pipe();
+        var writer = new FlushResultPipeWriter(pipe.Writer, default);
+        var connection = new TestConnectionContext { Transport = new DuplexPipe(pipe.Reader, writer) };
+        using var buffer = new MessageBuffer(connection, protocol, bufferLimit: 1000, NullLogger.Instance);
+        using var cancellation = new CancellationTokenSource();
+
+        var message = new StreamItemMessage("sample", 1);
+        await buffer.WriteAsync(message, cancellation.Token);
+        Assert.Equal(1, writer.FlushCount);
+        Assert.Equal(protocol.GetMessageBytes(message).Length, pipe.Writer.UnflushedBytes);
+        await pipe.Writer.CompleteAsync();
+        await pipe.Reader.CompleteAsync();
+    }
+
+    [Fact]
     public async Task CanWriteNonBufferedMessagesWithoutBlocking()
     {
         var cancelableToken = new CancellationTokenSource().Token;
