@@ -74,18 +74,23 @@ internal sealed class Http3MessageBody : MessageBody
     {
         await TryStartAsync();
 
+        long bytesRead = 0;
         try
         {
             var readAwaitable = _context.RequestBodyPipe.Reader.ReadAsync(cancellationToken);
 
             _readResult = await StartTimingReadAsync(readAwaitable, cancellationToken);
+            bytesRead = _readResult.Buffer.Length;
         }
         catch (ConnectionAbortedException ex)
         {
             throw new TaskCanceledException("The request was aborted", ex);
         }
-
-        StopTimingRead(_readResult.Buffer.Length);
+        finally
+        {
+            // A canceled pending read must stop its timer before the application retries.
+            StopTimingRead(bytesRead);
+        }
 
         if (_readResult.IsCompleted)
         {

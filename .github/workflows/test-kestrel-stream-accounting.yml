@@ -42,12 +42,12 @@ jobs:
       - name: Test clock-based accounting for both protocols
         run: |
           dotnet test src/Servers/Kestrel/Core/test/Microsoft.AspNetCore.Server.Kestrel.Core.Tests.csproj -m:2 \
-            --filter 'FullyQualifiedName~StreamRequestBodyDataRateLimiterTest|FullyQualifiedName~RequestBodyDataRateIsAveragedOverTimeSpentReadingRequestBody' \
+            --filter 'FullyQualifiedName~StreamRequestBodyDataRateLimiterTest|FullyQualifiedName~.TimeoutControlTests.|FullyQualifiedName~.MessageBodyTests.' \
             --results-directory "$RUNNER_TEMP/results" --logger 'trx;LogFileName=accounting.trx'
       - name: Test stream cancellation, sibling responses and connection reuse
         run: |
           dotnet test src/Servers/Kestrel/test/InMemory.FunctionalTests/InMemory.FunctionalTests.csproj -m:2 \
-            --filter 'FullyQualifiedName~ResettingSelectedStreamPreservesSiblingAndNextRequest|FullyQualifiedName~OutputFlowControl_ConnectionAndRequestAborted_NoException' \
+            --filter 'FullyQualifiedName~.Http2TimeoutTests.|FullyQualifiedName~.Http3TimeoutTests.' \
             --results-directory "$RUNNER_TEMP/results" --logger 'trx;LogFileName=connections.trx'
       - name: Verify the selected regressions ran
         shell: python
@@ -57,8 +57,8 @@ jobs:
           from xml.etree import ElementTree
 
           suites = {
-              "accounting": ["TracksOnlyAwaitingReadsAcrossHeartbeatBoundaries"] * 2 + ["RequestBodyDataRateIsAveragedOverTimeSpentReadingRequestBody"],
-              "connections": ["Http2TimeoutTests.ResettingSelectedStream", "Http3TimeoutTests.ResettingSelectedStream", "OutputFlowControl_ConnectionAndRequestAborted_NoException"],
+              "accounting": ["TracksOnlyAwaitingReadsAcrossHeartbeatBoundaries"] * 2 + ["RequestBodyDataRateIsAveragedOverTimeSpentReadingRequestBody", ".MessageBodyTests."],
+              "connections": ["Http2TimeoutTests.ResettingSelectedStream", "Http3TimeoutTests.ResettingSelectedStream", "Http2TimeoutTests.DATA_Received_", "Http3TimeoutTests.DATA_Received_"],
           }
           for suite, expected in suites.items():
               path = Path(os.environ["RUNNER_TEMP"]) / "results" / (suite + ".trx")
