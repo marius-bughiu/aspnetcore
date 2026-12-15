@@ -1,6 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Buffers;
 using System.IO.Pipelines;
 using System.Text.Json;
 using Microsoft.AspNetCore.Connections;
@@ -36,6 +37,43 @@ public class MessageBufferTests
         Assert.Equal(1, Assert.IsType<SequenceMessage>(message).SequenceId);
         Assert.True(bytes.IsEmpty);
         pipes.Application.Input.AdvanceTo(bytes.End);
+    }
+
+    [Fact]
+    public async Task FlushCancellationPreservesCommittedMessageOrder()
+    {
+        var protocol = new JsonHubProtocol();
+        var pipes = DuplexPipe.CreateConnectionPair(new PipeOptions(), new PipeOptions());
+        var writer = new BlockingFlushPipeWriter(pipes.Transport.Output);
+        var connection = new TestConnectionContext { Transport = new DuplexPipe(pipes.Transport.Input, writer) };
+        using var buffer = new MessageBuffer(connection, protocol, bufferLimit: 1000, NullLogger.Instance);
+        using var cancellation = new CancellationTokenSource();
+        var first = new StreamItemMessage("readings", 12);
+        var second = new StreamItemMessage("readings", 13);
+        var firstBytes = protocol.GetMessageBytes(first).ToArray();
+        var secondBytes = protocol.GetMessageBytes(second).ToArray();
+
+        var send = buffer.WriteAsync(first, cancellation.Token).AsTask();
+        await writer.FlushStarted.DefaultTimeout();
+        Assert.Equal(firstBytes.Length, pipes.Transport.Output.UnflushedBytes);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send).DefaultTimeout();
+
+        writer.ForwardFlushes = true;
+        await buffer.WriteAsync(second, CancellationToken.None);
+        var result = await pipes.Application.Input.ReadAsync().DefaultTimeout();
+        Assert.Equal(firstBytes.Concat(secondBytes).ToArray(), result.Buffer.ToArray());
+        pipes.Application.Input.AdvanceTo(result.Buffer.End);
+
+        await buffer.AckAsync(new AckMessage(1));
+        DuplexPipe.UpdateConnectionPair(ref pipes, connection);
+        await buffer.ResendAsync(pipes.Transport.Output).DefaultTimeout();
+        result = await pipes.Application.Input.ReadAsync().DefaultTimeout();
+        var bytes = result.Buffer;
+        Assert.True(protocol.TryParseMessage(ref bytes, new TestBinder(), out var marker));
+        Assert.Equal(2, Assert.IsType<SequenceMessage>(marker).SequenceId);
+        Assert.Equal(secondBytes, bytes.ToArray());
+        pipes.Application.Input.AdvanceTo(result.Buffer.End);
     }
 
     [Fact]
@@ -876,6 +914,7 @@ internal sealed class BlockingFlushPipeWriter(PipeWriter inner) : PipeWriter
     private readonly TaskCompletionSource _flushStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task FlushStarted => _flushStarted.Task;
+    public bool ForwardFlushes { get; set; }
 
     public override void Advance(int bytes)
     {
@@ -894,6 +933,11 @@ internal sealed class BlockingFlushPipeWriter(PipeWriter inner) : PipeWriter
 
     public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
     {
+        if (ForwardFlushes)
+        {
+            return inner.FlushAsync(cancellationToken);
+        }
+
         _flushStarted.TrySetResult();
         return new(WaitForCancellationAsync(cancellationToken));
     }
