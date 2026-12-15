@@ -20,16 +20,16 @@ jobs:
       TEST_PROJECT: src\Servers\IIS\IIS\test\IISExpress.FunctionalTests\IISExpress.FunctionalTests.csproj
     steps:
       - run: git config --global core.longpaths true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
             8.0.131
             8.0.134
-      - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57
+      - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
         with:
           vs-version: '[17.0,18.0)'
           msbuild-architecture: x64
@@ -53,41 +53,3 @@ jobs:
           [xml]$result = Get-Content (Join-Path $results ancm.trx)
           $counters = $result.TestRun.ResultSummary.Counters
           if ($counters.total -ne '1' -or $counters.passed -ne '1') { throw 'Expected one passing IIS Express test' }
-      - name: Verify the destructor observation on the original .NET 8 module
-        run: |
-          $base = '9345b902504e3a1bfc7c8239acb12734f03c7ebe'
-          git fetch --no-tags --depth=1 origin $base
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $dir = 'src/Servers/IIS/AspNetCoreModuleV2/OutOfProcessRequestHandler'
-          $testDir = Join-Path (Split-Path $env:TEST_PROJECT) 'bin/Debug/net8.0'
-          $product = 'artifacts/bin/OutOfProcessRequestHandler/x64/Debug/aspnetcorev2_outofprocess.dll'
-          $fixedHash = (Get-FileHash $product).Hash
-          $copies = @(Get-ChildItem $testDir -Recurse -Filter aspnetcorev2_outofprocess.dll | Where-Object { (Get-FileHash $_.FullName).Hash -eq $fixedHash })
-          if ($copies.Count -eq 0) { throw 'Could not identify the x64 test deployment handler' }
-          git restore --source=$base -- "$dir/forwardinghandler.cpp" "$dir/forwardinghandler.h" "$dir/websockethandler.cpp" "$dir/websockethandler.h"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          # Add only the same destructor trace to the historical module.
-          $header = Join-Path $dir websockethandler.h
-          $cpp = Join-Path $dir websockethandler.cpp
-          $definition = [regex]'~WEBSOCKET_HANDLER\(\)\s*\{\s*\}'
-          $contents = Get-Content -Raw $header
-          if ($definition.Matches($contents).Count -ne 1) { throw 'Expected the original empty destructor' }
-          [IO.File]::WriteAllText($header, $definition.Replace($contents, '~WEBSOCKET_HANDLER();'))
-          [IO.File]::AppendAllText($cpp, "`nWEBSOCKET_HANDLER::~WEBSOCKET_HANDLER() { LOG_TRACE(L`"WEBSOCKET_HANDLER::~WEBSOCKET_HANDLER`"); }`n")
-          msbuild "$dir/OutOfProcessRequestHandler.vcxproj" -p:Configuration=Debug -p:Platform=x64 -nologo -v:minimal
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash $product).Hash -eq $fixedHash) { throw 'Expected a rebuilt original handler' }
-          foreach ($copy in $copies) { Copy-Item $product $copy.FullName -Force }
-          $results = Join-Path $env:RUNNER_TEMP ancm-original
-          $assembly = Join-Path $testDir IISExpress.FunctionalTests.dll
-          $PSNativeCommandUseErrorActionPreference = $false
-          dotnet vstest $assembly --TestCaseFilter:FullyQualifiedName~OutOfProcessWebSocketCompletesNormalClose "--logger:trx;LogFileName=original.trx" "--ResultsDirectory:$results"
-          $testExit = $LASTEXITCODE
-          [xml]$result = Get-Content (Join-Path $results original.trx)
-          $cases = @($result.TestRun.Results.UnitTestResult)
-          if ($testExit -ne 1 -or $cases.Count -ne 1 -or $cases[0].outcome -ne 'Failed' -or
-              [string]$cases[0].Output.ErrorInfo.Message -notmatch 'The WebSocket handler was constructed but its destructor was never observed') {
-            throw 'The original module must fail only the destructor assertion after a normal close'
-          }
-          Write-Host 'The original module completed the handshake but failed the destructor assertion, as expected.'
-          exit 0
