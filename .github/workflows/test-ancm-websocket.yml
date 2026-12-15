@@ -1,0 +1,73 @@
+name: IIS WebSocket lifetime
+on:
+  pull_request:
+    branches: [release/8.0]
+    paths:
+      - src/Servers/IIS/AspNetCoreModuleV2/OutOfProcessRequestHandler/**
+      - src/Servers/IIS/AspNetCoreModuleV2/CommonLibTests/CommonLibTests.vcxproj
+      - src/Servers/IIS/AspNetCoreModuleV2/CommonLibTests/websocket_close_tests.cpp
+      - src/Servers/IIS/IIS/test/IISExpress.FunctionalTests/OutOfProcess/WebSocketLifetimeTests.cs
+      - .github/workflows/test-ancm-websocket.yml
+
+permissions:
+  contents: read
+
+jobs:
+  iis-express:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      DOTNET_INSTALL_DIR: ${{ github.workspace }}\.dotnet
+      YARN_IGNORE_ENGINES: 'true'
+      TEST_PROJECT: src\Servers\IIS\IIS\test\IISExpress.FunctionalTests\IISExpress.FunctionalTests.csproj
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.131
+            8.0.134
+      - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
+        with:
+          vs-version: '[17.0,18.0)'
+          msbuild-architecture: x64
+      - name: Generate the repository build properties
+        run: msbuild eng/tools/GenerateFiles/GenerateFiles.csproj -restore -t:GenerateDirectoryBuildFiles -nologo -v:minimal
+      - name: Build repository tasks
+        run: msbuild eng/tools/RepoTasks/RepoTasks.csproj -restore -p:Configuration=Release -nologo -v:minimal
+      - name: Compile the x64 out-of-process module
+        run: msbuild src/Servers/IIS/AspNetCoreModuleV2/OutOfProcessRequestHandler/OutOfProcessRequestHandler.vcxproj -restore -p:Configuration=Debug -p:Platform=x64 -nologo -v:minimal
+      - name: Build and verify native close ownership
+        run: |
+          $project = 'src/Servers/IIS/AspNetCoreModuleV2/CommonLibTests/CommonLibTests.vcxproj'
+          msbuild $project -restore -p:Configuration=Debug -p:Platform=x64 -nologo -v:minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = msbuild $project -p:Configuration=Debug -p:Platform=x64 -nologo -getProperty:TargetPath
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Missing native x64 test executable' }
+          $results = Join-Path $env:RUNNER_TEMP websocket-close.xml
+          & $exe '--gtest_filter=WebSocketCloseTests.*' "--gtest_output=xml:$results"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          [xml]$result = Get-Content -Raw $results
+          $suite = $result.testsuites.testsuite
+          if ($suite.name -ne 'WebSocketCloseTests' -or $suite.tests -ne '3' -or
+              $suite.disabled -ne '0' -or $suite.failures -ne '0' -or $suite.errors -ne '0') {
+            throw 'Expected three passing native WebSocket ownership tests'
+          }
+      - name: Build the IIS Express functional test and its native assets
+        run: msbuild $env:TEST_PROJECT -restore -m:2 -p:Configuration=Debug -p:UseIisNativeAssets=true -p:BuildNative=true -nologo -v:minimal
+      - name: Prepare the IIS Express schema for the built module
+        shell: powershell
+        run: ./src/Servers/IIS/tools/update_schema.ps1
+      - name: Verify the normal close against the built module
+        run: |
+          $results = Join-Path $env:RUNNER_TEMP ancm-test
+          $assembly = Join-Path (Split-Path $env:TEST_PROJECT) 'bin/Debug/net8.0/IISExpress.FunctionalTests.dll'
+          dotnet vstest $assembly --TestCaseFilter:FullyQualifiedName~OutOfProcessWebSocketCompletesNormalClose "--logger:trx;LogFileName=ancm.trx" "--ResultsDirectory:$results"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          [xml]$result = Get-Content (Join-Path $results ancm.trx)
+          $counters = $result.TestRun.ResultSummary.Counters
+          if ($counters.total -ne '1' -or $counters.passed -ne '1') { throw 'Expected one passing IIS Express test' }
