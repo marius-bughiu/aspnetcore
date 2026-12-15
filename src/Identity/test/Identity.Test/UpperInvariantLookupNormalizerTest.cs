@@ -1,10 +1,43 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using Microsoft.AspNetCore.Testing;
+using Microsoft.DotNet.RemoteExecutor;
+
 namespace Microsoft.AspNetCore.Identity.Test;
 
 public class UpperInvariantLookupNormalizerTest
 {
+    [ConditionalTheory]
+    [RemoteExecutionSupported]
+    [InlineData("unset")]
+    [InlineData("false")]
+    [InlineData("true")]
+    public void NormalizationCompatibilityOptionAppliesToNamesAndEmails(string setting)
+    {
+        var options = new RemoteInvokeOptions();
+        if (setting != "unset")
+        {
+            options.RuntimeConfigurationOptions.Add("Microsoft.AspNetCore.Identity.InsecureAllowArbitraryLengthNormalization", setting);
+        }
+
+        using var remote = RemoteExecutor.Invoke(static expectedSetting =>
+        {
+            var normalizer = new UpperInvariantLookupNormalizer();
+            var name = new string('a', 256) + "é";
+            if (expectedSetting == "true")
+            {
+                Assert.Equal(name.ToUpperInvariant(), normalizer.NormalizeName(name));
+                Assert.Equal(name.ToUpperInvariant(), normalizer.NormalizeEmail(name));
+            }
+            else
+            {
+                Assert.Throws<InvalidOperationException>(() => normalizer.NormalizeName(name));
+                Assert.Throws<InvalidOperationException>(() => normalizer.NormalizeEmail(name));
+            }
+        }, setting, options);
+    }
+
     [Fact]
     public void NormalizesNamesAtTheDefaultUnicodeLengthLimit()
     {
