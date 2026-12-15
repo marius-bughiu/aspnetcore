@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Internal;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http2.FlowControl;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Infrastructure;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Infrastructure.PipeWriterHelpers;
 using Microsoft.Extensions.Logging;
 
 namespace Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http2;
@@ -110,7 +111,15 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
     // Never hold this lock while obtaining a stream, scheduling output or aborting.
     private readonly object _resetDeadlineLock = new();
     private int _abortQueued;
-    private Dictionary<int, Http2OutputProducer.TimeoutReset>? _pendingReadTimeoutResets;
+    internal bool AbortQueued => Volatile.Read(ref _abortQueued) != 0;
+
+    internal sealed class TimeoutReset(long deadline)
+    {
+        public long Deadline { get; } = deadline;
+        public ConcurrentPipeWriter.FlushCheckpoint? Flush { get; set; }
+    }
+
+    private Dictionary<int, TimeoutReset>? _pendingReadTimeoutResets;
     private readonly StreamCloseAwaitable _streamCompletionAwaitable = new StreamCloseAwaitable();
     private int _gracefulCloseInitiator;
     private int _isClosed;
@@ -237,14 +246,10 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
             Debug.Assert(streamId is > 0 and <= int.MaxValue);
             // Register before dispatch, so the deadline includes waiting for the worker,
             // the stream lifetime lock, the output queue and the reset flush.
-            var reset = new Http2OutputProducer.TimeoutReset(TimeProvider.GetTimestamp(Constants.RequestBodyDrainTimeout));
-            lock (_resetDeadlineLock)
+            var reset = RegisterTimeoutReset((int)streamId);
+            if (reset is null)
             {
-                _pendingReadTimeoutResets ??= new();
-                if (!_pendingReadTimeoutResets.TryAdd((int)streamId, reset))
-                {
-                    continue;
-                }
+                continue;
             }
 
             ThreadPool.UnsafeQueueUserWorkItem(static state =>
@@ -262,7 +267,28 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
         }
     }
 
-    private void ResetTimedOutStream(int streamId, Http2OutputProducer.TimeoutReset reset)
+    internal TimeoutReset? RegisterTimeoutReset(int streamId)
+    {
+        var reset = new TimeoutReset(TimeProvider.GetTimestamp(Constants.RequestBodyDrainTimeout));
+        lock (_resetDeadlineLock)
+        {
+            _pendingReadTimeoutResets ??= new();
+            return _pendingReadTimeoutResets.TryAdd(streamId, reset) ? reset : null;
+        }
+    }
+
+    internal void TrackResetFlush(int streamId, ConcurrentPipeWriter.FlushCheckpoint flush)
+    {
+        lock (_resetDeadlineLock)
+        {
+            if (_pendingReadTimeoutResets is not null && _pendingReadTimeoutResets.TryGetValue(streamId, out var reset))
+            {
+                reset.Flush = flush;
+            }
+        }
+    }
+
+    internal void ResetTimedOutStream(int streamId, TimeoutReset reset)
     {
         // Keep the lookup and reset together so a pooled stream cannot change identity.
         lock (_streamLifetimeLock)
@@ -271,17 +297,19 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
             {
                 Debug.Assert(Limits.MinRequestBodyDataRate is not null);
                 Log.RequestBodyMinimumDataRateNotSatisfied(ConnectionId, stream.TraceIdentifier, Limits.MinRequestBodyDataRate.BytesPerSecond);
-                if (stream.ResetAndAbort(new ConnectionAbortedException(CoreStrings.BadRequest_RequestBodyTimeout), Http2ErrorCode.INTERNAL_ERROR, reset))
+                stream.ResetAndAbort(new ConnectionAbortedException(CoreStrings.BadRequest_RequestBodyTimeout), Http2ErrorCode.INTERNAL_ERROR);
+            }
+
+            lock (_resetDeadlineLock)
+            {
+                reset.Flush ??= stream?.ResetFlush;
+                // Peer resets and connections closed without writing need no deadline.
+                // RemoveStream preserves a local reset if it won the race with this worker.
+                if (reset.Flush is null && _pendingReadTimeoutResets!.TryGetValue(streamId, out var current) && current == reset)
                 {
-                    return;
+                    _pendingReadTimeoutResets.Remove(streamId);
                 }
             }
-        }
-
-        // No write is needed for an absent or already aborted stream.
-        lock (_resetDeadlineLock)
-        {
-            _pendingReadTimeoutResets!.Remove(streamId);
         }
     }
 
@@ -1397,7 +1425,7 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
 
             foreach (var (id, reset) in _pendingReadTimeoutResets)
             {
-                if (reset.Flushed)
+                if (reset.Flush is { Flushed: true })
                 {
                     _pendingReadTimeoutResets.Remove(id);
                 }
@@ -1481,6 +1509,11 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
     {
         lock (_streamLifetimeLock)
         {
+            if (stream.ResetFlush is { } flush)
+            {
+                TrackResetFlush(stream.StreamId, flush);
+            }
+
             _streams.Remove(stream.StreamId);
         }
 

@@ -49,24 +49,6 @@ internal sealed class Http2OutputProducer : IHttpOutputProducer, IHttpOutputAbor
     private bool _requestProcessingComplete;
     private bool _waitingForWindowUpdates;
     private Http2ErrorCode? _resetErrorCode;
-    private TimeoutReset? _queuedTimeoutReset;
-
-    // Only timed-out reads need a flush observer. Its lifetime is independent of the
-    // stream, which can leave the connection's stream table while the write is pending.
-    internal sealed class TimeoutReset(long deadline)
-    {
-        private Task<FlushResult>? _flush;
-        public long Deadline { get; } = deadline;
-        public bool Flushed => Volatile.Read(ref _flush) is { IsCompletedSuccessfully: true } flush && !flush.Result.IsCanceled;
-
-        public ValueTask<FlushResult> Track(ValueTask<FlushResult> write)
-        {
-            // Consume a possible IValueTaskSource once and share its completion with the writer.
-            var task = write.AsTask();
-            Volatile.Write(ref _flush, task);
-            return new ValueTask<FlushResult>(task);
-        }
-    }
 
     public Http2OutputProducer(Http2Stream stream, Http2StreamContext context)
     {
@@ -212,7 +194,6 @@ internal sealed class Http2OutputProducer : IHttpOutputProducer, IHttpOutputAbor
         _requestProcessingComplete = false;
         _waitingForWindowUpdates = false;
         _resetErrorCode = null;
-        _queuedTimeoutReset = null;
         IsTimingWrite = false;
     }
 
@@ -451,7 +432,7 @@ internal sealed class Http2OutputProducer : IHttpOutputProducer, IHttpOutputAbor
         }
     }
 
-    public ValueTask<FlushResult> WriteRstStreamAsync(Http2ErrorCode error, TimeoutReset? reset = null)
+    public ValueTask<FlushResult> WriteRstStreamAsync(Http2ErrorCode error)
     {
         lock (_dataWriterLock)
         {
@@ -462,12 +443,10 @@ internal sealed class Http2OutputProducer : IHttpOutputProducer, IHttpOutputAbor
             {
                 // Set the error so that we can write the RST when the response completes.
                 _resetErrorCode = error;
-                _queuedTimeoutReset ??= reset;
                 return default;
             }
 
-            var write = _frameWriter.WriteRstStreamAsync(StreamId, error);
-            return reset is null ? write : reset.Track(write);
+            return _frameWriter.WriteRstStreamAsync(StreamId, error, Stream.ResetFlush);
         }
     }
 
@@ -654,12 +633,7 @@ internal sealed class Http2OutputProducer : IHttpOutputProducer, IHttpOutputAbor
             {
                 // If we have an error code to write, write it now that we're done with the response.
                 // Always send the reset even if the response body is completed. The request body may not have completed yet.
-                task = _frameWriter.WriteRstStreamAsync(StreamId, error);
-                if (_queuedTimeoutReset is { } reset)
-                {
-                    task = reset.Track(task);
-                    _queuedTimeoutReset = null;
-                }
+                task = _frameWriter.WriteRstStreamAsync(StreamId, error, Stream.ResetFlush);
             }
 
             shouldCompleteStream = _requestProcessingComplete;

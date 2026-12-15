@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http2.FlowControl;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Infrastructure;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Infrastructure.PipeWriterHelpers;
 using Microsoft.Extensions.Primitives;
 using HttpCharacters = Microsoft.AspNetCore.Http.HttpCharacters;
 using HttpMethods = Microsoft.AspNetCore.Http.HttpMethods;
@@ -33,6 +34,7 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
 
     private StreamCompletionFlags _completionState;
     private readonly object _completionLock = new object();
+    internal ConcurrentPipeWriter.FlushCheckpoint? ResetFlush { get; private set; }
 
     public void Initialize(Http2StreamContext context)
     {
@@ -40,6 +42,7 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
 
         _decrementCalled = false;
         _completionState = StreamCompletionFlags.None;
+        ResetFlush = null;
         InputRemaining = null;
         RequestBodyStarted = false;
         DrainExpirationTimestamp = 0;
@@ -146,7 +149,7 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
                     Log.RequestBodyNotEntirelyRead(ConnectionIdFeature, TraceIdentifier);
                 }
 
-                var (oldState, newState) = ApplyCompletionFlag(StreamCompletionFlags.Aborted);
+                var (oldState, newState) = ApplyCompletionFlag(StreamCompletionFlags.Aborted, sendsReset: !errored);
                 if (oldState != newState)
                 {
                     Debug.Assert(_decrementCalled);
@@ -590,24 +593,23 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
         ResetAndAbort(abortReason, error);
     }
 
-    internal bool ResetAndAbort(ConnectionAbortedException abortReason, Http2ErrorCode error, Http2OutputProducer.TimeoutReset? reset = null)
+    internal void ResetAndAbort(ConnectionAbortedException abortReason, Http2ErrorCode error)
     {
         // Future incoming frames will drain for a default grace period to avoid destabilizing the connection.
-        var (oldState, newState) = ApplyCompletionFlag(StreamCompletionFlags.Aborted);
+        var (oldState, newState) = ApplyCompletionFlag(StreamCompletionFlags.Aborted, sendsReset: true);
 
         if (oldState == newState)
         {
-            return false;
+            return;
         }
 
         Log.Http2StreamResetAbort(TraceIdentifier, error, abortReason);
 
         DecrementActiveClientStreamCount();
         // Don't block on IO. This never faults.
-        _ = _http2Output.WriteRstStreamAsync(error, reset).Preserve();
+        _ = _http2Output.WriteRstStreamAsync(error).Preserve();
 
         AbortCore(abortReason);
-        return true;
     }
 
     private void AbortCore(Exception abortReason)
@@ -656,12 +658,18 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
             minimumSegmentSize: _context.MemoryPool.GetMinimumSegmentSize()
         ));
 
-    private (StreamCompletionFlags OldState, StreamCompletionFlags NewState) ApplyCompletionFlag(StreamCompletionFlags completionState)
+    private (StreamCompletionFlags OldState, StreamCompletionFlags NewState) ApplyCompletionFlag(StreamCompletionFlags completionState, bool sendsReset = false)
     {
         lock (_completionLock)
         {
             var oldCompletionState = _completionState;
             _completionState |= completionState;
+            if (sendsReset && oldCompletionState != _completionState)
+            {
+                // Publish the winning reset together with the abort flag. A timeout
+                // racing with normal completion must wait for that same NO_ERROR write.
+                ResetFlush = new ConcurrentPipeWriter.FlushCheckpoint();
+            }
 
             return (oldCompletionState, _completionState);
         }
