@@ -94,7 +94,7 @@ public class CollectionModelBinderTest
     {
         var values = new SimpleValueProvider
         {
-            { "someName.index", new[] { "second", "first", "second" } },
+            { "someName.index", new[] { "second", "second", "SECOND", "first" } },
             { "someName[first]", "10" },
             { "someName[second]", "20" },
         };

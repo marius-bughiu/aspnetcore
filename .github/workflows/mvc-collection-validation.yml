@@ -1,0 +1,65 @@
+name: MVC collection binding and validation
+on:
+  pull_request:
+    branches: [release/8.0]
+    paths:
+      - 'src/Mvc/Mvc.Core/src/ModelBinding/**'
+      - 'src/Mvc/Mvc.Core/test/ModelBinding/Binders/CollectionModelBinderTest.cs'
+      - 'src/Mvc/test/Mvc.IntegrationTests/CollectionModelBinderIntegrationTest.cs'
+      - '.github/workflows/mvc-collection-validation.yml'
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '18.20.8'
+          package-manager-cache: false
+      - name: Generate the fork's build files
+        run: dotnet msbuild eng/tools/GenerateFiles/GenerateFiles.csproj -restore -t:GenerateDirectoryBuildFiles -nologo
+      - name: Run Microsoft.AspNetCore.Mvc.Core.Test
+        env:
+          YARN_IGNORE_ENGINES: 'true'
+        run: |
+          dotnet test src/Mvc/Mvc.Core/test/Microsoft.AspNetCore.Mvc.Core.Test.csproj \
+            --filter 'FullyQualifiedName~BindModel_RepeatedExplicitIndexPreservesFirstOccurrenceOrder' --results-directory "$RUNNER_TEMP/results-1" \
+            --logger 'trx;LogFileName=focused.trx' -m:3 --nologo
+          python3 - "$RUNNER_TEMP/results-1/focused.trx" <<'PYTHON'
+          import sys
+          import xml.etree.ElementTree as ET
+          results = ET.parse(sys.argv[1]).findall(".//{*}UnitTestResult")
+          expected = {"BindModel_RepeatedExplicitIndexPreservesFirstOccurrenceOrder"}
+          assert len(results) == len(expected), [result.attrib for result in results]
+          assert {result.get("testName").rsplit(".", 1)[-1] for result in results} == expected
+          for result in results:
+              assert result.get("outcome") == "Passed", result.attrib
+              print("Verified", result.get("testName"))
+          PYTHON
+      - name: Run Microsoft.AspNetCore.Mvc.IntegrationTests
+        env:
+          YARN_IGNORE_ENGINES: 'true'
+        run: |
+          dotnet test src/Mvc/test/Mvc.IntegrationTests/Microsoft.AspNetCore.Mvc.IntegrationTests.csproj \
+            --filter 'FullyQualifiedName~CollectionModelBinder_KeepsAddressValidationWithItsExplicitIndex' --results-directory "$RUNNER_TEMP/results-2" \
+            --logger 'trx;LogFileName=focused.trx' -m:3 --nologo
+          python3 - "$RUNNER_TEMP/results-2/focused.trx" <<'PYTHON'
+          import sys
+          import xml.etree.ElementTree as ET
+          results = ET.parse(sys.argv[1]).findall(".//{*}UnitTestResult")
+          expected = {"CollectionModelBinder_KeepsAddressValidationWithItsExplicitIndex"}
+          assert len(results) == len(expected), [result.attrib for result in results]
+          assert {result.get("testName").rsplit(".", 1)[-1] for result in results} == expected
+          for result in results:
+              assert result.get("outcome") == "Passed", result.attrib
+              print("Verified", result.get("testName"))
+          PYTHON

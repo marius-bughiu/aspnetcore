@@ -640,6 +640,37 @@ public class CollectionModelBinderIntegrationTest
     }
 
     [Fact]
+    public async Task CollectionModelBinder_KeepsAddressValidationWithItsExplicitIndex()
+    {
+        var parameter = new ParameterDescriptor { Name = "parameter", ParameterType = typeof(Person5) };
+        var testContext = ModelBindingTestHelper.GetTestContext(request =>
+        {
+            request.ContentType = "application/x-www-form-urlencoded";
+            request.Form = new FormCollection(new Dictionary<string, StringValues>
+            {
+                ["Addresses.index"] = new[] { "home", "work" },
+                ["Addresses[home].Street"] = "Elm",
+                ["Addresses[work].Street"] = "Maple",
+            });
+        });
+
+        var result = await ModelBindingTestHelper.GetParameterBinder().BindModelAsync(parameter, testContext);
+
+        var person = Assert.IsType<Person5>(result.Model);
+        Assert.Collection(person.Addresses,
+            address => Assert.Equal("Elm", address.Street),
+            address => Assert.Equal("Maple", address.Street));
+        var state = testContext.ModelState;
+        Assert.Equal(2, state.Count);
+        Assert.Equal(ModelValidationState.Valid, state["Addresses[home].Street"].ValidationState);
+        Assert.Empty(state["Addresses[home].Street"].Errors);
+        var invalid = state["Addresses[work].Street"];
+        Assert.Equal(ModelValidationState.Invalid, invalid.ValidationState);
+        Assert.Equal(ValidationAttributeUtil.GetStringLengthErrorMessage(null, 3, "Street"),
+            Assert.Single(invalid.Errors).ErrorMessage);
+    }
+
+    [Fact]
     public async Task CollectionModelBinder_UsesCustomIndexes_AddsErrorsWithCorrectKeys()
     {
         // Arrange
