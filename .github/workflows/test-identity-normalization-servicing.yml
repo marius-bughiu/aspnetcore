@@ -44,7 +44,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           expected = {
-              "NormalizationCompatibilityOptionAppliesToNamesAndEmails": 3,
+              "NormalizationCompatibilityOptionAppliesToNamesAndEmails": 6,
               "NormalizesNamesAtTheDefaultUnicodeLengthLimit": 1,
           }
           results = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "results" / "checks.trx")
