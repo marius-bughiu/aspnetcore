@@ -33,7 +33,7 @@ jobs:
       - name: Run the regression tests
         run: |
           dotnet test src/Mvc/Mvc.NewtonsoftJson/test/Microsoft.AspNetCore.Mvc.NewtonsoftJson.Test.csproj \
-            --filter 'FullyQualifiedName=Microsoft.AspNetCore.Mvc.Formatters.NewtonsoftJsonInputFormatterTest.ReadAsync_RespectsAnExistingModelStateErrorLimit|FullyQualifiedName=Microsoft.AspNetCore.Mvc.Formatters.NewtonsoftJsonInputFormatterTest.ReadAsync_RecordsAnErrorWhenTheBudgetIsZero|FullyQualifiedName=Microsoft.AspNetCore.Mvc.Formatters.NewtonsoftJsonInputFormatterTest.ReadAsync_HandlesConversionExceptionsWithAnExhaustedBudget|FullyQualifiedName=Microsoft.AspNetCore.Mvc.Formatters.NewtonsoftJsonInputFormatterTest.ReadAsync_PropagatesApplicationExceptionsWithAnExhaustedBudget' -m:2 \
+            --filter 'FullyQualifiedName=Microsoft.AspNetCore.Mvc.Formatters.NewtonsoftJsonInputFormatterTest.ReadAsync_RespectsAnExistingModelStateErrorLimit|FullyQualifiedName=Microsoft.AspNetCore.Mvc.Formatters.NewtonsoftJsonInputFormatterTest.ReadAsync_AllowUserCodeToHandleDeserializationErrors|FullyQualifiedName=Microsoft.AspNetCore.Mvc.Formatters.NewtonsoftJsonInputFormatterTest.ReadAsync_RecordsAnErrorWhenTheBudgetIsZero|FullyQualifiedName=Microsoft.AspNetCore.Mvc.Formatters.NewtonsoftJsonInputFormatterTest.ReadAsync_HandlesConversionExceptionsWithAnExhaustedBudget|FullyQualifiedName=Microsoft.AspNetCore.Mvc.Formatters.NewtonsoftJsonInputFormatterTest.ReadAsync_PropagatesApplicationExceptionsWithAnExhaustedBudget' -m:2 \
             --logger 'trx;LogFileName=checks.trx' --results-directory "$RUNNER_TEMP/results"
       - name: Verify the expected cases passed
         shell: python
@@ -45,6 +45,7 @@ jobs:
 
           expected = {
               "ReadAsync_RespectsAnExistingModelStateErrorLimit": 1,
+              "ReadAsync_AllowUserCodeToHandleDeserializationErrors": 1,
               "ReadAsync_RecordsAnErrorWhenTheBudgetIsZero": 1,
               "ReadAsync_HandlesConversionExceptionsWithAnExhaustedBudget": 2,
               "ReadAsync_PropagatesApplicationExceptionsWithAnExhaustedBudget": 1,
