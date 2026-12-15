@@ -69,6 +69,35 @@ public class JsonConverterReadTests
     }
 
     [Fact]
+    public void Any_ReadsOneCompleteMessageFromANonFinalBlock()
+    {
+        var registry = new DescriptorRegistry();
+        registry.RegisterFileDescriptor(AnyReflection.Descriptor);
+        var options = CreateSerializerOptions(null, TypeRegistry.FromFiles(HelloRequest.Descriptor.File), registry);
+        var converter = (JsonConverter<ProtobufAny>)options.GetConverter(typeof(ProtobufAny));
+
+        // The message is complete in the first block; the enclosing array ends in the next block.
+        var firstBlock = """[{"sub":{"subfield":"Hello"},"name":"Ada","@type":"type.googleapis.com/transcoding.HelloRequest"}"""u8;
+        var reader = new Utf8JsonReader(firstBlock, isFinalBlock: false, state: default);
+        Assert.True(reader.Read());
+        Assert.Equal(JsonTokenType.StartArray, reader.TokenType);
+        Assert.True(reader.Read());
+        Assert.Equal(JsonTokenType.StartObject, reader.TokenType);
+        Assert.False(reader.IsFinalBlock);
+
+        var message = converter.Read(ref reader, typeof(ProtobufAny), options)!.Unpack<HelloRequest>();
+
+        Assert.Equal("Ada", message.Name);
+        Assert.Equal("Hello", message.Sub.Subfield);
+        Assert.Equal(JsonTokenType.EndObject, reader.TokenType);
+        Assert.False(reader.Read());
+        var lastBlock = new Utf8JsonReader("]"u8, isFinalBlock: true, state: reader.CurrentState);
+        Assert.True(lastBlock.Read());
+        Assert.Equal(JsonTokenType.EndArray, lastBlock.TokenType);
+        Assert.False(lastBlock.Read());
+    }
+
+    [Fact]
     public async Task Any_ReadsApplicationFieldsAcrossShortStreamReads()
     {
         var registry = new DescriptorRegistry();

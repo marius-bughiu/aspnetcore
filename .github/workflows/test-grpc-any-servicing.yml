@@ -33,7 +33,7 @@ jobs:
       - name: Run the regression tests
         run: |
           dotnet test src/Grpc/JsonTranscoding/test/Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests/Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.csproj \
-            --filter 'FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_DeserializesWrapperFromTheOriginalInput|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_RoundTripsGreetingWithAnEmbeddedRequest|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_ReadsApplicationFieldsAcrossShortStreamReads|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_ReadsWellKnownValueBeforeTypeMetadata|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_WellKnownType_Timestamp|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_WellKnownType_Int32' -m:2 \
+            --filter 'FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_DeserializesWrapperFromTheOriginalInput|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_RoundTripsGreetingWithAnEmbeddedRequest|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_ReadsOneCompleteMessageFromANonFinalBlock|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_ReadsApplicationFieldsAcrossShortStreamReads|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_ReadsWellKnownValueBeforeTypeMetadata|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_WellKnownType_Timestamp|FullyQualifiedName=Microsoft.AspNetCore.Grpc.JsonTranscoding.Tests.ConverterTests.JsonConverterReadTests.Any_WellKnownType_Int32' -m:2 \
             --logger 'trx;LogFileName=checks.trx' --results-directory "$RUNNER_TEMP/results"
       - name: Verify the expected cases passed
         shell: python
@@ -46,6 +46,7 @@ jobs:
           expected = {
               "Any_DeserializesWrapperFromTheOriginalInput": 2,
               "Any_RoundTripsGreetingWithAnEmbeddedRequest": 1,
+              "Any_ReadsOneCompleteMessageFromANonFinalBlock": 1,
               "Any_ReadsApplicationFieldsAcrossShortStreamReads": 1,
               "Any_ReadsWellKnownValueBeforeTypeMetadata": 1,
               "Any": 1,
