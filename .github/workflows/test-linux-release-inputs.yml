@@ -9,6 +9,7 @@ on:
       - .github/fork-release/test-consumer.sh
       - .github/fork-release/consumer/**
       - Directory.Build.targets
+      - eng/Versions.props
 permissions:
   contents: read
 jobs:
@@ -35,7 +36,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: marius-bughiu/dotnet
-          ref: 957d5ca7949d65dda7d53a23f25950eb3e16905d
+          ref: 5569420106d1fec0511082104e3e9caa088bb998
           path: .fork-tools
           sparse-checkout: .github/fork-release
           persist-credentials: false
@@ -44,7 +45,10 @@ jobs:
           SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           version=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("eng/Versions.props").findtext(".//AspNetCorePatchVersion"))')
-          train="10.0.$((version - 100))"
+          [[ "$version" =~ ^1[0-9]{3}$ && "$version" -ge 1010 ]]
+          train="10.0.$(((version - 1000) / 10))"
+          revision=$((version % 10))
+          if ((revision)); then train="$train-r$revision"; fi
           python3 .fork-tools/.github/fork-release/packages.py "$RUNNER_TEMP/stage" "$RUNNER_TEMP/prepared" "$GITHUB_REPOSITORY" "$SOURCE_SHA" --prefix Forever --train-version "$train" --source-root .
           bash .github/fork-release/test-consumer.sh "$RUNNER_TEMP/prepared" artifacts/obj/RedistSharedFx.Layout/Release/linux-x64 .dotnet/dotnet
       - name: Save verified candidate inputs
