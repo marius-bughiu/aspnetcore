@@ -57,8 +57,8 @@ jobs:
           from xml.etree import ElementTree
 
           suites = {
-              "accounting": ["TracksOnlyAwaitingReadsAcrossHeartbeatBoundaries"] * 2 + ["RequestBodyDataRateIsAveragedOverTimeSpentReadingRequestBody", "ShutdownAndLateReadCompletionStopTimingOnlyOnce"],
-              "connections": ["Http2TimeoutTests.ResettingSelectedStream", "Http3TimeoutTests.ResettingSelectedStream", "Http2TimeoutTests.DATA_Received_", "Http3TimeoutTests.DATA_Received_", "Http2TimeoutTests.CancelPendingBodyReadAndRetryPausesTiming", "Http3TimeoutTests.CancelPendingBodyReadAndRetryPausesTiming", "BlockedOutputLimitsTheWaitForStreamReset"],
+              "accounting": ["TracksOnlyAwaitingReadsAcrossHeartbeatBoundaries"] * 2 + ["RequestBodyDataRateIsAveragedOverTimeSpentReadingRequestBody", "ShutdownAndLateReadCompletionStopTimingOnlyOnce"] + ["TracksPendingReadDuringContinueWithRateDisabled"] * 2,
+              "connections": ["Http2TimeoutTests.ResettingSelectedStream", "Http3TimeoutTests.ResettingSelectedStream", "Http2TimeoutTests.DATA_Received_", "Http3TimeoutTests.DATA_Received_", "Http2TimeoutTests.CancelPendingBodyReadAndRetryPausesTiming", "Http3TimeoutTests.CancelPendingBodyReadAndRetryPausesTiming", "BlockedOutputLimitsTheWaitForStreamReset"] + ["ResetDeadlineSurvivesResponseCompletion"] * 2,
           }
           for suite, expected in suites.items():
               path = Path(os.environ["RUNNER_TEMP"]) / "results" / (suite + ".trx")

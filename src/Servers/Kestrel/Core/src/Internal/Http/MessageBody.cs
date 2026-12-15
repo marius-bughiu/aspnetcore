@@ -21,7 +21,13 @@ internal abstract class MessageBody
     // A read can finish after the application has returned and StopAsync has run.
     private readonly object _timingLock = new();
     private bool _stopped;
-    internal bool StoppedWithPendingRead { get; private set; }
+    private int _pendingReads;
+
+    // Stream pooling must account for the entire asynchronous read, including a pending 100-continue.
+    internal bool HasPendingRead => Volatile.Read(ref _pendingReads) != 0;
+
+    protected void BeginRead() => Interlocked.Increment(ref _pendingReads);
+    protected void EndRead() => Interlocked.Decrement(ref _pendingReads);
 
     private bool _timingEnabled;
     private bool _backpressure;
@@ -100,6 +106,7 @@ internal abstract class MessageBody
 
     public virtual void Reset()
     {
+        Debug.Assert(!HasPendingRead);
         _send100Continue = true;
         _observedBytes = 0;
         _stopped = false;
@@ -167,7 +174,6 @@ internal abstract class MessageBody
             _stopped = true;
             if (_timingEnabled)
             {
-                StoppedWithPendingRead = _backpressure;
                 StopPendingReadTiming();
                 _context.TimeoutControl.StopRequestBody(_context);
                 _timingEnabled = false;

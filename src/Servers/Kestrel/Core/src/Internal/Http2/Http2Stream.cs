@@ -87,7 +87,6 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
 
     public long? InputRemaining { get; internal set; }
 
-    internal bool OutputCompleted => _http2Output.CompletedResponse;
     public bool RequestBodyStarted { get; private set; }
     public bool EndStreamReceived => (_completionState & StreamCompletionFlags.EndStreamReceived) == StreamCompletionFlags.EndStreamReceived;
     private bool IsAborted => (_completionState & StreamCompletionFlags.Aborted) == StreamCompletionFlags.Aborted;
@@ -113,7 +112,7 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
     // from the connection's active stream collection can no longer be reset, and is safe to
     // evaluate for pooling.
 
-    public bool CanReuse => !_connectionAborted && HasResponseCompleted;
+    public bool CanReuse => !_connectionAborted && HasResponseCompleted && _messageBody?.HasPendingRead != true;
 
     protected override void OnReset()
     {
@@ -187,8 +186,7 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
             return MessageBody.ZeroContentLengthClose;
         }
 
-        // A late read continuation must never stop timing on the next request.
-        if (_messageBody is { StoppedWithPendingRead: false })
+        if (_messageBody is not null)
         {
             _messageBody.Reset();
         }
@@ -592,23 +590,24 @@ internal abstract partial class Http2Stream : HttpProtocol, IThreadPoolWorkItem,
         ResetAndAbort(abortReason, error);
     }
 
-    internal void ResetAndAbort(ConnectionAbortedException abortReason, Http2ErrorCode error)
+    internal bool ResetAndAbort(ConnectionAbortedException abortReason, Http2ErrorCode error, Http2OutputProducer.TimeoutReset? reset = null)
     {
         // Future incoming frames will drain for a default grace period to avoid destabilizing the connection.
         var (oldState, newState) = ApplyCompletionFlag(StreamCompletionFlags.Aborted);
 
         if (oldState == newState)
         {
-            return;
+            return false;
         }
 
         Log.Http2StreamResetAbort(TraceIdentifier, error, abortReason);
 
         DecrementActiveClientStreamCount();
         // Don't block on IO. This never faults.
-        _ = _http2Output.WriteRstStreamAsync(error).Preserve();
+        _ = _http2Output.WriteRstStreamAsync(error, reset).Preserve();
 
         AbortCore(abortReason);
+        return true;
     }
 
     private void AbortCore(Exception abortReason)

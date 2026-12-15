@@ -13,6 +13,66 @@ namespace Microsoft.AspNetCore.Server.Kestrel.Core.Tests;
 
 public class Http2TimeoutTests : Http2TestBase
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ResetDeadlineSurvivesResponseCompletion(bool completeBeforeReset)
+    {
+        var limits = _serviceContext.ServerOptions.Limits;
+        limits.MinResponseDataRate = null;
+        limits.MaxResponseBufferSize = 0;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task Application(HttpContext context)
+        {
+            if (completeBeforeReset)
+            {
+                await context.Response.CompleteAsync();
+            }
+
+            started.SetResult();
+            await finish.Task;
+        }
+
+        await InitializeConnectionAsync(Application);
+        await StartStreamAsync(1, _browserRequestHeaders, endStream: true);
+        await started.Task.DefaultTimeout();
+        var producer = Assert.IsType<Http2OutputProducer>(_connection._streams[1].Output);
+        if (completeBeforeReset)
+        {
+            var headers = await ReceiveFrameAsync();
+            Assert.Equal(Http2FrameType.HEADERS, headers.Type);
+            Assert.True(headers.HeadersEndStream);
+            using var timeout = new CancellationTokenSource(TestConstants.DefaultTimeout);
+            while (!producer.CompletedResponse)
+            {
+                await Task.Delay(1, timeout.Token);
+            }
+        }
+
+        _connection.ProcessReadDataRateTimeouts(new long[] { 1 });
+        var output = await _pair.Application.Input.ReadAsync().AsTask().DefaultTimeout();
+        try
+        {
+            // The reset is on the output pipe. Do not advance it until the deadline.
+            Assert.Equal(13L, output.Buffer.Length);
+            Assert.True(producer.CompletedResponse);
+            finish.SetResult();
+            AdvanceTime(Constants.RequestBodyDrainTimeout - Heartbeat.Interval);
+            _mockConnectionContext.Verify(c => c.Abort(It.IsAny<ConnectionAbortedException>()), Times.Never);
+            AdvanceTime(Heartbeat.Interval);
+            _mockConnectionContext.Verify(c => c.Abort(It.IsAny<ConnectionAbortedException>()), Times.Once);
+        }
+        finally
+        {
+            finish.TrySetResult();
+            _pair.Application.Input.AdvanceTo(output.Buffer.End);
+            _pair.Application.Input.Complete();
+        }
+
+        await _connectionTask.DefaultTimeout();
+    }
+
     [Fact]
     public async Task BlockedOutputLimitsTheWaitForStreamReset()
     {

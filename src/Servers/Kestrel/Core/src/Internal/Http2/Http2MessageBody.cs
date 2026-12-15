@@ -96,32 +96,40 @@ internal sealed class Http2MessageBody : MessageBody
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public override async ValueTask<ReadResult> ReadAsync(CancellationToken cancellationToken = default)
     {
-        await TryStartAsync();
-
-        long bytesRead = 0;
+        BeginRead();
         try
         {
-            var readAwaitable = _context.RequestBodyPipe.Reader.ReadAsync(cancellationToken);
+            await TryStartAsync();
 
-            _readResult = await StartTimingReadAsync(readAwaitable, cancellationToken);
-            bytesRead = _readResult.Buffer.Length;
-        }
-        catch (ConnectionAbortedException ex)
-        {
-            throw new TaskCanceledException("The request was aborted", ex);
+            long bytesRead = 0;
+            try
+            {
+                var readAwaitable = _context.RequestBodyPipe.Reader.ReadAsync(cancellationToken);
+
+                _readResult = await StartTimingReadAsync(readAwaitable, cancellationToken);
+                bytesRead = _readResult.Buffer.Length;
+            }
+            catch (ConnectionAbortedException ex)
+            {
+                throw new TaskCanceledException("The request was aborted", ex);
+            }
+            finally
+            {
+                // A canceled pending read must stop its timer before the application retries.
+                StopTimingRead(bytesRead);
+            }
+
+            if (_readResult.IsCompleted)
+            {
+                TryStop();
+            }
+
+            return _readResult;
         }
         finally
         {
-            // A canceled pending read must stop its timer before the application retries.
-            StopTimingRead(bytesRead);
+            EndRead();
         }
-
-        if (_readResult.IsCompleted)
-        {
-            TryStop();
-        }
-
-        return _readResult;
     }
 
     public override void Complete(Exception? exception)

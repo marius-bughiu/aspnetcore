@@ -582,15 +582,17 @@ internal sealed class Http3Connection : IHttp3StreamLifetimeHandler, IRequestPro
 
         // Check whether there is an existing HTTP/3 stream on the transport stream.
         // A stream will only be cached if the transport stream itself is reused.
-        if (!persistentStateFeature.State.TryGetValue(StreamPersistentStateKey, out var s))
+        if (persistentStateFeature.State.TryGetValue(StreamPersistentStateKey, out var cached) &&
+            cached is Http3Stream<TContext> { HasPendingRead: false } cachedStream)
         {
-            stream = new Http3Stream<TContext>(application, CreateHttpStreamContext(streamContext));
-            persistentStateFeature.State.Add(StreamPersistentStateKey, stream);
+            stream = cachedStream;
+            stream.InitializeWithExistingContext(streamContext.Transport);
         }
         else
         {
-            stream = (Http3Stream<TContext>)s!;
-            stream.InitializeWithExistingContext(streamContext.Transport);
+            // An outstanding application read still owns the previous stream and its body pipe.
+            stream = new Http3Stream<TContext>(application, CreateHttpStreamContext(streamContext));
+            persistentStateFeature.State[StreamPersistentStateKey] = stream;
         }
 
         _streamLifetimeHandler.OnStreamCreated(stream);

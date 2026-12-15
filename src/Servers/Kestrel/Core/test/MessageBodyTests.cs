@@ -9,9 +9,12 @@ using System.IO.Pipelines;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http2;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http3;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Infrastructure;
 using Microsoft.AspNetCore.Testing;
 using Microsoft.Extensions.Logging.Testing;
@@ -35,7 +38,6 @@ public class MessageBodyTests : LoggedTest
         control.Verify(c => c.StartTimingRead(input.Http1Connection), Times.Once);
 
         await body.StopAsync();
-        Assert.True(body.StoppedWithPendingRead);
         body.Complete(null);
         await read;
         await body.StopAsync();
@@ -43,6 +45,80 @@ public class MessageBodyTests : LoggedTest
         control.Verify(c => c.StopTimingRead(input.Http1Connection), Times.Once);
         control.Verify(c => c.StopRequestBody(input.Http1Connection), Times.Once);
         control.Verify(c => c.BytesRead(input.Http1Connection, It.IsAny<long>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TracksPendingReadDuringContinueWithRateDisabled(bool http3)
+    {
+        var timeout = new Mock<ITimeoutControl>();
+        MessageBody body;
+        Pipe pipe;
+        TestHttp3Stream http3Stream = null;
+        if (http3)
+        {
+            var features = new FeatureCollection();
+            features.Set(Mock.Of<IStreamIdFeature>());
+            features.Set(Mock.Of<IProtocolErrorCodeFeature>());
+            features.Set(Mock.Of<IStreamAbortFeature>());
+            features.Set(Mock.Of<IStreamClosedFeature>());
+            features.Set(Mock.Of<IConnectionMetricsContextFeature>());
+            var context = TestContextFactory.CreateHttp3StreamContext(
+                transport: DuplexPipe.CreateConnectionPair(new PipeOptions(), new PipeOptions()).Application,
+                connectionFeatures: features, timeoutControl: timeout.Object);
+            http3Stream = new TestHttp3Stream();
+            http3Stream.Initialize(context);
+            body = http3Stream.CreateBody();
+            pipe = http3Stream.RequestBodyPipe;
+        }
+        else
+        {
+            var stream = new Http2Stream<HttpContext>(new DummyApplication(),
+                TestContextFactory.CreateHttp2StreamContext(streamId: 1, timeoutControl: timeout.Object));
+            body = new Http2MessageBody(stream);
+            pipe = stream.RequestBodyPipe;
+        }
+
+        body.Context.MinRequestBodyDataRate = null;
+        body.Context.RequestHeaders.Expect = "100-continue";
+        var flush = new TaskCompletionSource<FlushResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new Mock<IHttpResponseControl>();
+        response.Setup(c => c.ProduceContinueAsync()).Returns(new ValueTask<FlushResult>(flush.Task));
+        body.Context.HttpResponseControl = response.Object;
+
+        Assert.False(body.HasPendingRead);
+        var read = body.ReadAsync();
+        response.Verify(c => c.ProduceContinueAsync(), Times.Once);
+        Assert.False(read.IsCompleted);
+        Assert.True(body.HasPendingRead);
+        if (http3)
+        {
+            Assert.True(http3Stream.HasPendingRead);
+        }
+
+        await pipe.Writer.WriteAsync(new byte[] { 1 });
+        Assert.False(read.IsCompleted);
+        Assert.True(body.HasPendingRead);
+        flush.SetResult(new FlushResult(isCanceled: false, isCompleted: false));
+        var result = await read;
+        Assert.False(body.HasPendingRead);
+        if (http3)
+        {
+            Assert.False(http3Stream.HasPendingRead);
+        }
+        Assert.Equal(1, result.Buffer.Length);
+        timeout.Verify(c => c.StartTimingRead(It.IsAny<RequestProtocol>()), Times.Never);
+        pipe.Reader.AdvanceTo(result.Buffer.End);
+        await pipe.Writer.CompleteAsync();
+        await body.StopAsync();
+    }
+
+    private sealed class TestHttp3Stream : Http3Stream
+    {
+        public MessageBody CreateBody() => CreateMessageBody();
+
+        public override void Execute() => throw new NotSupportedException();
     }
 
     private sealed class PendingReadBody(RequestProtocol context) : MessageBody(context)

@@ -107,7 +107,7 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
     private readonly ConcurrentQueue<Http2Stream> _completedStreams = new ConcurrentQueue<Http2Stream>();
     // The heartbeat must hold a stream's identity stable while applying a timeout.
     private readonly object _streamLifetimeLock = new();
-    private Dictionary<int, long>? _pendingReadTimeoutResets;
+    private Dictionary<int, Http2OutputProducer.TimeoutReset>? _pendingReadTimeoutResets;
     private readonly StreamCloseAwaitable _streamCompletionAwaitable = new StreamCloseAwaitable();
     private int _gracefulCloseInitiator;
     private int _isClosed;
@@ -240,13 +240,13 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
                 {
                     Debug.Assert(Limits.MinRequestBodyDataRate is not null);
                     Log.RequestBodyMinimumDataRateNotSatisfied(ConnectionId, stream.TraceIdentifier, Limits.MinRequestBodyDataRate.BytesPerSecond);
-                    stream.ResetAndAbort(new ConnectionAbortedException(CoreStrings.BadRequest_RequestBodyTimeout), Http2ErrorCode.INTERNAL_ERROR);
-                    // A reset can be queued behind a blocked response flush. Bound the wait
-                    // even when normal response data-rate enforcement is disabled.
-                    if (!stream.OutputCompleted)
+                    // Bound both the wait to schedule the reset and its actual output flush.
+                    var reset = new Http2OutputProducer.TimeoutReset(TimeProvider.GetTimestamp(Constants.RequestBodyDrainTimeout));
+                    if (stream.ResetAndAbort(new ConnectionAbortedException(CoreStrings.BadRequest_RequestBodyTimeout), Http2ErrorCode.INTERNAL_ERROR, reset)
+                        && !reset.Flushed)
                     {
                         _pendingReadTimeoutResets ??= new();
-                        _pendingReadTimeoutResets.TryAdd(stream.StreamId, TimeProvider.GetTimestamp(Constants.RequestBodyDrainTimeout));
+                        _pendingReadTimeoutResets.TryAdd(stream.StreamId, reset);
                     }
                 }
             }
@@ -1343,13 +1343,13 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
                 return false;
             }
 
-            foreach (var (id, deadline) in _pendingReadTimeoutResets)
+            foreach (var (id, reset) in _pendingReadTimeoutResets)
             {
-                if (!_streams.TryGetValue(id, out var stream) || stream.OutputCompleted)
+                if (reset.Flushed)
                 {
                     _pendingReadTimeoutResets.Remove(id);
                 }
-                else if (timestamp >= deadline)
+                else if (timestamp >= reset.Deadline)
                 {
                     return true;
                 }
@@ -1429,7 +1429,6 @@ internal sealed partial class Http2Connection : IHttp2StreamLifetimeHandler, IHt
     {
         lock (_streamLifetimeLock)
         {
-            _pendingReadTimeoutResets?.Remove(stream.StreamId);
             _streams.Remove(stream.StreamId);
         }
 
