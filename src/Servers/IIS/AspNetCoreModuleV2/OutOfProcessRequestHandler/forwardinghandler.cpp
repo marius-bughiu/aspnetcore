@@ -45,7 +45,6 @@ FORWARDING_HANDLER::FORWARDING_HANDLER(
     m_dwHandlers (1), // default http handler
     m_fDoneAsyncCompletion(FALSE),
     m_fHttpHandleInClose(FALSE),
-    m_fWebSocketHandleInClose(FALSE),
     m_fServerResetConn(FALSE),
     m_cRefs(1),
     m_pW3Context(pW3Context),
@@ -602,7 +601,7 @@ Failure:
         }
     }
 
-    if (m_pWebSocket != NULL && InterlockedCompareExchange(&m_fWebSocketHandleInClose, TRUE, FALSE) == FALSE)
+    if (m_pWebSocket != NULL && m_webSocketClose.TryBeginCleanup())
     {
         m_pWebSocket->TerminateRequest();
     }
@@ -1443,7 +1442,7 @@ Finished:
             m_hRequest = NULL;
         }
 
-        if (m_pWebSocket != NULL && InterlockedCompareExchange(&m_fWebSocketHandleInClose, TRUE, FALSE) == FALSE)
+        if (m_pWebSocket != NULL && m_webSocketClose.TryBeginCleanup())
         {
             m_pWebSocket->TerminateRequest();
         }

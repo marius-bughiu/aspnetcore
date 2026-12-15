@@ -1,5 +1,7 @@
 #pragma once
 
+#include "websocketclosestate.h"
+
 extern DWORD            g_OptionalWinHttpFlags;
 extern HINSTANCE        g_hOutOfProcessRHModule;
 extern HINSTANCE        g_hWinHttpModule;
@@ -40,11 +42,13 @@ public:
     );
 
     VOID
-    CompleteWebSocketRequest()
+    CompleteWebSocketRequest(HINTERNET& handle)
     {
-        // A callback that observes completion must not start another WebSocket cleanup.
-        InterlockedExchange(&m_fWebSocketHandleInClose, TRUE);
-        m_RequestStatus = FORWARDER_DONE;
+        m_webSocketClose.Complete(handle, [this](HINTERNET claimed)
+        {
+            m_RequestStatus = FORWARDER_DONE;
+            WinHttpCloseHandle(claimed);
+        });
     }
 
     static
@@ -202,7 +206,7 @@ private:
     // Use two bool variables to guard
     //
     volatile  BOOL                      m_fHttpHandleInClose;
-    volatile  LONG                      m_fWebSocketHandleInClose;
+    WebSocketCloseState                 m_webSocketClose;
 
     PCSTR                               m_pszOriginalHostHeader;
     PCWSTR                              m_pszHeaders;

@@ -4,6 +4,8 @@ on:
     branches: [release/8.0]
     paths:
       - src/Servers/IIS/AspNetCoreModuleV2/OutOfProcessRequestHandler/**
+      - src/Servers/IIS/AspNetCoreModuleV2/CommonLibTests/CommonLibTests.vcxproj
+      - src/Servers/IIS/AspNetCoreModuleV2/CommonLibTests/websocket_close_tests.cpp
       - src/Servers/IIS/IIS/test/IISExpress.FunctionalTests/OutOfProcess/WebSocketLifetimeTests.cs
       - .github/workflows/test-ancm-websocket.yml
 
@@ -39,6 +41,22 @@ jobs:
         run: msbuild eng/tools/RepoTasks/RepoTasks.csproj -restore -p:Configuration=Release -nologo -v:minimal
       - name: Compile the x64 out-of-process module
         run: msbuild src/Servers/IIS/AspNetCoreModuleV2/OutOfProcessRequestHandler/OutOfProcessRequestHandler.vcxproj -restore -p:Configuration=Debug -p:Platform=x64 -nologo -v:minimal
+      - name: Build and verify native close ownership
+        run: |
+          $project = 'src/Servers/IIS/AspNetCoreModuleV2/CommonLibTests/CommonLibTests.vcxproj'
+          msbuild $project -restore -p:Configuration=Debug -p:Platform=x64 -nologo -v:minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = msbuild $project -p:Configuration=Debug -p:Platform=x64 -nologo -getProperty:TargetPath
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Missing native x64 test executable' }
+          $results = Join-Path $env:RUNNER_TEMP websocket-close.xml
+          & $exe '--gtest_filter=WebSocketCloseTests.*' "--gtest_output=xml:$results"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          [xml]$result = Get-Content -Raw $results
+          $suite = $result.testsuites.testsuite
+          if ($suite.name -ne 'WebSocketCloseTests' -or $suite.tests -ne '3' -or
+              $suite.disabled -ne '0' -or $suite.failures -ne '0' -or $suite.errors -ne '0') {
+            throw 'Expected three passing native WebSocket ownership tests'
+          }
       - name: Build the IIS Express functional test and its native assets
         run: msbuild $env:TEST_PROJECT -restore -m:2 -p:Configuration=Debug -p:UseIisNativeAssets=true -p:BuildNative=true -nologo -v:minimal
       - name: Prepare the IIS Express schema for the built module

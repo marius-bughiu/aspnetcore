@@ -72,7 +72,7 @@ WEBSOCKET_HANDLER::Terminate(
         _pHttpContext->CancelIo();
         _pHttpContext = NULL;
     }
-    HINTERNET hWebSocketRequest = InterlockedExchangePointer(&_hWebSocketRequest, nullptr);
+    HINTERNET hWebSocketRequest = WebSocketCloseState::TakeHandle(_hWebSocketRequest);
     if (hWebSocketRequest != nullptr)
     {
         WinHttpCloseHandle(hWebSocketRequest);
@@ -229,15 +229,7 @@ WEBSOCKET_HANDLER::IndicateCompletionToIIS(
         return;
     }
 
-    HINTERNET hWebSocketRequest = InterlockedExchangePointer(&_hWebSocketRequest, nullptr);
-    if (hWebSocketRequest != nullptr)
-    {
-        LOG_TRACE(L"WEBSOCKET_HANDLER::IndicateCompletionToIIS");
-        _pHandler->CompleteWebSocketRequest();
-
-        // The handle-closing callback can delete this handler.
-        WinHttpCloseHandle(hWebSocketRequest);
-    }
+    _pHandler->CompleteWebSocketRequest(_hWebSocketRequest);
 }
 
 HRESULT
