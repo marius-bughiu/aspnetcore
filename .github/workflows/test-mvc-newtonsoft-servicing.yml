@@ -1,0 +1,59 @@
+name: MVC Newtonsoft.Json error handling
+on:
+  pull_request:
+    branches: [release/8.0]
+    paths:
+      - 'src/Mvc/Mvc.NewtonsoftJson/**'
+      - '.github/workflows/test-mvc-newtonsoft-servicing.yml'
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: .NET 8 MVC Newtonsoft.Json error handling
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      DOTNET_INSTALL_DIR: ${{ github.workspace }}/.dotnet
+      YARN_IGNORE_ENGINES: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: |
+            8.0.131
+            8.0.134
+      - name: Generate repository build metadata
+        run: dotnet msbuild eng/tools/GenerateFiles/GenerateFiles.csproj -restore -t:GenerateDirectoryBuildFiles
+      - name: Build repository tasks
+        run: dotnet build eng/tools/RepoTasks/RepoTasks.csproj --configuration Release
+      - name: Run the regression tests
+        run: |
+          dotnet test src/Mvc/Mvc.NewtonsoftJson/test/Microsoft.AspNetCore.Mvc.NewtonsoftJson.Test.csproj \
+            --filter 'FullyQualifiedName=Microsoft.AspNetCore.Mvc.Formatters.NewtonsoftJsonInputFormatterTest.ReadAsync_RespectsAnExistingModelStateErrorLimit|FullyQualifiedName=Microsoft.AspNetCore.Mvc.Formatters.NewtonsoftJsonInputFormatterTest.ReadAsync_RecordsAnErrorWhenTheBudgetIsZero' -m:2 \
+            --logger 'trx;LogFileName=checks.trx' --results-directory "$RUNNER_TEMP/results"
+      - name: Verify the expected cases passed
+        shell: python
+        run: |
+          from collections import Counter
+          from pathlib import Path
+          import os
+          import xml.etree.ElementTree as ET
+
+          expected = {
+              "ReadAsync_RespectsAnExistingModelStateErrorLimit": 1,
+              "ReadAsync_RecordsAnErrorWhenTheBudgetIsZero": 1,
+          }
+          results = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "results" / "checks.trx")
+          passed = Counter()
+          for case in results.findall(".//{*}UnitTestResult"):
+              name = case.attrib["testName"]
+              if case.attrib["outcome"] != "Passed":
+                  raise SystemExit(f"{name}: {case.attrib['outcome']}")
+              passed[name.partition("(")[0].rsplit(".", 1)[-1]] += 1
+              print(f"Passed {name}")
+          if passed != expected:
+              raise SystemExit(f"Expected {expected}, received {dict(passed)}")
