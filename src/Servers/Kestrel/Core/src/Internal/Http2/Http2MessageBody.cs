@@ -57,10 +57,8 @@ internal sealed class Http2MessageBody : MessageBody
 
     public override void AdvanceTo(SequencePosition consumed, SequencePosition examined)
     {
-        var newlyExaminedBytes = TrackConsumedAndExaminedBytes(_readResult, consumed, examined);
-
-        // Ensure we consume data from the RequestBodyPipe before sending WINDOW_UPDATES to the client.
-        _context.RequestBodyPipe.Reader.AdvanceTo(consumed, examined);
+        // Consume the request data before sending WINDOW_UPDATE frames.
+        var newlyExaminedBytes = TrackConsumedAndExaminedBytes(_readResult, consumed, examined, _context.RequestBodyPipe.Reader);
 
         // The HTTP/2 flow control window cannot be larger than 2^31-1 which limits bytesRead.
         _context.OnDataRead((int)newlyExaminedBytes);

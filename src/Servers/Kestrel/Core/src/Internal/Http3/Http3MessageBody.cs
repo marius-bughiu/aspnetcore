@@ -41,9 +41,7 @@ internal sealed class Http3MessageBody : MessageBody
 
     public override void AdvanceTo(SequencePosition consumed, SequencePosition examined)
     {
-        var newlyExaminedBytes = TrackConsumedAndExaminedBytes(_readResult, consumed, examined);
-
-        _context.RequestBodyPipe.Reader.AdvanceTo(consumed, examined);
+        var newlyExaminedBytes = TrackConsumedAndExaminedBytes(_readResult, consumed, examined, _context.RequestBodyPipe.Reader);
 
         AddAndCheckObservedBytes(newlyExaminedBytes);
     }

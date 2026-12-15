@@ -37,9 +37,10 @@ internal sealed class HttpRequestPipeReader : PipeReader
             {
                 (resultOwner ?? operation.Body).AdvanceTo(consumed, examined);
             }
-            catch
+            catch (Exception ex) when (ex is not Microsoft.AspNetCore.Http.BadHttpRequestException)
             {
-                // Invalid positions leave the result outstanding. Restore its ownership for a valid retry.
+                // Invalid positions leave the result outstanding for a valid retry. A size-limit
+                // rejection happens after the pipe advanced, so it must release the result instead.
                 if (resultOwner is not null && Interlocked.CompareExchange(ref _resultOwner, resultOwner, null) is null)
                 {
                     resultOwner = null;

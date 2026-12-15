@@ -362,7 +362,7 @@ internal abstract class MessageBody
         }
     }
 
-    protected long TrackConsumedAndExaminedBytes(ReadResult readResult, SequencePosition consumed, SequencePosition examined)
+    protected long TrackConsumedAndExaminedBytes(ReadResult readResult, SequencePosition consumed, SequencePosition examined, PipeReader? reader = null)
     {
         // This code path is fairly hard to understand so let's break it down with an example
         // ReadAsync returns a ReadResult of length 50.
@@ -404,6 +404,10 @@ internal abstract class MessageBody
         {
             totalLength = readResult.Buffer.Length;
         }
+
+        // HTTP/2 and HTTP/3 advance the request pipe here. Compute lengths while the buffer
+        // is live, but only commit accounting once the pipe has accepted both positions.
+        reader?.AdvanceTo(consumed, examined);
 
         var newlyExaminedBytes = examinedLength - _examinedUnconsumedBytes;
         _examinedUnconsumedBytes += newlyExaminedBytes - consumedLength;

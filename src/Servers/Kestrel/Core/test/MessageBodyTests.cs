@@ -360,7 +360,67 @@ public class MessageBodyTests : LoggedTest
     }
 
     [Fact]
-    public async Task BodyReaderReturnsPipeMemoryAfterShutdownAdvance()
+    public async Task BodyReaderRejectedAdvancePreservesOwnershipAndByteCount()
+    {
+        using var pool = new ObservedRequestBodyPool();
+        var (protocol, body, _, reader) = CreateHttp3RequestStream(pool);
+        protocol.MaxRequestBodySize = 2;
+        var rental = pool.WriteBody(protocol.RequestBodyPipe.Writer, new byte[] { 1, 2, 3 });
+        await protocol.RequestBodyPipe.Writer.CompleteAsync();
+
+        var initial = await reader.ReadAsync();
+        reader.AdvanceTo(initial.Buffer.Start, initial.Buffer.GetPosition(1));
+        var result = await reader.ReadAsync();
+        // Examined cannot move backwards. A retry should count the first byte only once.
+        Assert.Throws<InvalidOperationException>(() => reader.AdvanceTo(result.Buffer.Start));
+        Assert.True(body.HasPendingRead);
+        Assert.False(rental.IsCompleted);
+        reader.AdvanceTo(result.Buffer.GetPosition(2));
+        Assert.False(body.HasPendingRead);
+
+        var last = await reader.ReadAsync();
+        var error = Assert.ThrowsAny<Microsoft.AspNetCore.Http.BadHttpRequestException>(() => reader.AdvanceTo(last.Buffer.End));
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, error.StatusCode);
+        Assert.False(body.HasPendingRead);
+        reader.StopAcceptingReads();
+        await body.StopAsync().AsTask().DefaultTimeout();
+        await rental.DefaultTimeout();
+    }
+
+    [Fact]
+    public async Task Http3BodyReaderReleasesBufferAfterSizeLimit()
+    {
+        using var pool = new ObservedRequestBodyPool();
+        var (protocol, body, _, reader) = CreateHttp3RequestStream(pool);
+        protocol.MaxRequestBodySize = 1;
+        var rental = pool.WriteBody(protocol.RequestBodyPipe.Writer, new byte[] { 1, 2, 3 });
+        await protocol.RequestBodyPipe.Writer.CompleteAsync();
+
+        AssertSizeLimitAfterAdvance(reader, await reader.ReadAsync(), body);
+        reader.StopAcceptingReads();
+        await body.StopAsync().AsTask().DefaultTimeout();
+        await rental.DefaultTimeout();
+        Assert.Throws<InvalidOperationException>(() => protocol.RequestBodyPipe.Reader.TryRead(out _));
+    }
+
+    private static void AssertSizeLimitAfterAdvance(HttpRequestPipeReader reader, ReadResult result, MessageBody body)
+    {
+        Assert.Null(body.Context.RequestHeaders.ContentLength);
+        Assert.True(body.HasPendingRead);
+        // Keep one byte in the pipe so only closing the reader can return the rental.
+        var position = result.Buffer.GetPosition(2);
+        var error = Assert.ThrowsAny<Microsoft.AspNetCore.Http.BadHttpRequestException>(() => reader.AdvanceTo(position));
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, error.StatusCode);
+        Assert.False(body.HasPendingRead);
+    }
+
+    [Fact]
+    public Task BodyReaderReturnsPipeMemoryAfterShutdownAdvance() => CheckHttp2BodyReaderShutdownAsync(sizeLimit: false);
+
+    [Fact]
+    public Task Http2BodyReaderReleasesBufferAfterSizeLimit() => CheckHttp2BodyReaderShutdownAsync(sizeLimit: true);
+
+    private static async Task CheckHttp2BodyReaderShutdownAsync(bool sizeLimit)
     {
         using var pool = new ObservedRequestBodyPool();
         var service = TestContextFactory.CreateServiceContext(new KestrelServerOptions());
@@ -377,7 +437,11 @@ public class MessageBodyTests : LoggedTest
         var body = protocol.CreateBody();
         var reader = new HttpRequestPipeReader();
         reader.StartAcceptingReads(body);
-        var payload = new byte[] { 4, 5 };
+        if (sizeLimit)
+        {
+            protocol.MaxRequestBodySize = 1;
+        }
+        var payload = new byte[] { 4, 5, 6 };
         var data = new Http2Frame();
         data.PrepareData(streamId: 1);
         data.PayloadLength = payload.Length;
@@ -388,13 +452,21 @@ public class MessageBodyTests : LoggedTest
             var result = await reader.ReadAsync();
             var rental = pool.WhenReturned(result.Buffer.First);
             var end = result.Buffer.End;
-            reader.StopAcceptingReads();
-            protocol.CompleteStream(errored: false);
-
-            Assert.True(body.HasPendingRead);
+            if (sizeLimit)
+            {
+                AssertSizeLimitAfterAdvance(reader, result, body);
+            }
             Assert.False(rental.IsCompleted);
-            Assert.Equal(payload, result.Buffer.ToArray());
-            Assert.Throws<ObjectDisposedException>(() => reader.AdvanceTo(end));
+            reader.StopAcceptingReads();
+            protocol.CompleteStream(errored: sizeLimit);
+
+            if (!sizeLimit)
+            {
+                Assert.True(body.HasPendingRead);
+                Assert.False(rental.IsCompleted);
+                Assert.Equal(payload, result.Buffer.ToArray());
+                Assert.Throws<ObjectDisposedException>(() => reader.AdvanceTo(end));
+            }
             await rental.DefaultTimeout();
             Assert.False(body.HasPendingRead);
             Assert.Throws<InvalidOperationException>(() => protocol.RequestBodyPipe.Reader.TryRead(out _));
