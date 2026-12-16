@@ -126,7 +126,8 @@ public class BrowserFixture : IAsyncLifetime
 
         if (context == ManualBeforeUnloadContext)
         {
-            // Leave the actual before-unload prompt open for the test to inspect and dismiss.
+            // ChromeDriver auto-accepts before-unload prompts in a classic-only WebDriver session.
+            opts.UseWebSocketUrl = true;
             opts.UnhandledPromptBehavior = new UserPromptHandler.PerPromptType
             {
                 BeforeUnload = UnhandledPromptBehavior.Ignore,
