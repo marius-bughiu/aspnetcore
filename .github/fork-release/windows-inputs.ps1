@@ -82,6 +82,36 @@ if ($Target -eq 'Framework') {
     [IO.Compression.ZipFile]::CreateFromDirectory($stageLayout, "$stage/aspnetcore-runtime-$version-win-x64.zip")
     Copy-Item (Find-Product $packDir "Microsoft.AspNetCore.App.Ref.$version.nupkg") $stage
     & "$PSScriptRoot/test-package-identities.ps1" -PackageDirectory $stage -Version $version -TargetingPackOnly
+
+    $runtimeId = 'Microsoft.AspNetCore.App.Runtime.win-x64'
+    $runtimePackage = Join-Path $stage "$runtimeId.$version.nupkg"
+    Copy-Item (Find-Product $packDir "$runtimeId.$version.nupkg") $runtimePackage
+    $unpacked = Join-Path $env:RUNNER_TEMP 'verify-aspnetcore-runtime-pack'
+    [IO.Compression.ZipFile]::ExtractToDirectory($runtimePackage, $unpacked)
+    $metadata = ([xml](Get-Content -Raw -LiteralPath "$unpacked/$runtimeId.nuspec")).package.metadata
+    if ($metadata.id -cne $runtimeId -or $metadata.version -cne $version) { throw 'Wrong Windows runtime package identity' }
+
+    $list = ([xml](Get-Content -Raw -LiteralPath "$unpacked/data/RuntimeList.xml")).FileList
+    $sharedDlls = @(Get-ChildItem -LiteralPath $fx -Filter '*.dll' -File)
+    $packedDlls = @(Get-ChildItem -LiteralPath "$unpacked/runtimes" -Filter '*.dll' -File -Recurse)
+    $listedDlls = @($list.File | ForEach-Object { [IO.Path]::GetFileName($_.Path) })
+    if ($list.FrameworkName -cne 'Microsoft.AspNetCore.App' -or
+        (Compare-Object $sharedDlls.Name $listedDlls -CaseSensitive) -or
+        (Compare-Object $packedDlls.Name $listedDlls -CaseSensitive)) { throw 'Windows runtime pack and shared framework DLL inventories differ' }
+    foreach ($asset in $list.File) {
+        $name = [IO.Path]::GetFileName($asset.Path)
+        $expectedPath = if ($name -ceq 'aspnetcorev2_inprocess.dll') { "runtimes/win-x64/native/$name" } else { "runtimes/win-x64/lib/net8.0/$name" }
+        if ($asset.Path -cne $expectedPath -or
+            (Get-FileHash "$unpacked/$expectedPath").Hash -ne (Get-FileHash "$fx/$name").Hash) {
+            throw "Windows runtime pack does not match the shared framework for $name"
+        }
+        if ($name -cne 'aspnetcorev2_inprocess.dll') {
+            $identity = [Reflection.AssemblyName]::GetAssemblyName("$unpacked/$expectedPath")
+            if ($identity.Name -cne $asset.AssemblyName -or $identity.Version.ToString() -cne $asset.AssemblyVersion -or
+                [Convert]::ToHexString($identity.GetPublicKeyToken()) -ne $asset.PublicKeyToken) { throw "RuntimeList.xml assembly identity mismatch for $name" }
+        }
+    }
+    Write-Host "Verified $runtimeId $version against $($sharedDlls.Count) shared framework DLLs, including the in-process IIS module."
 } else {
     $wix = 'src/Installers/Windows'
     foreach ($project in 'TargetingPack/TargetingPack.wixproj','SharedFrameworkLib/SharedFrameworkLib.wixproj') {
