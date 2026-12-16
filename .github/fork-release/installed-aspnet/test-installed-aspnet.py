@@ -111,13 +111,13 @@ def run(args):
     framework = installed / 'shared/Microsoft.AspNetCore.App' / VERSION
     corelib = installed / 'shared/Microsoft.NETCore.App' / VERSION / 'System.Private.CoreLib.dll'
     require(all(p.is_file() for p in [bootstrap, candidate, corelib]), 'Incomplete SDK paths')
-    env = dict(os.environ, DOTNET_NOLOGO='1', DOTNET_CLI_TELEMETRY_OPTOUT='1')
+    env = dict(os.environ, DOTNET_NOLOGO='1', DOTNET_CLI_TELEMETRY_OPTOUT='1',
+               YARN_IGNORE_ENGINES='true')  # Matches the .NET 8 ASP.NET regression workflows.
     cases = args.issues.split(',')
     require(cases and len(set(cases)) == len(cases) and all(i in CASES for i in cases), 'Unknown/duplicate issue')
-    if not args.prebuilt:
-        subprocess.run([bootstrap, 'msbuild', 'eng/tools/GenerateFiles/GenerateFiles.csproj', '-restore',
-                        '-t:GenerateDirectoryBuildFiles'], cwd=source, env=env, check=True)
-        subprocess.run([bootstrap, 'build', 'eng/tools/RepoTasks/RepoTasks.csproj', '-c', 'Release'], cwd=source, env=env, check=True)
+    subprocess.run([bootstrap, 'msbuild', 'eng/tools/GenerateFiles/GenerateFiles.csproj', '-restore',
+                    '-t:GenerateDirectoryBuildFiles'], cwd=source, env=env, check=True)
+    subprocess.run([bootstrap, 'build', 'eng/tools/RepoTasks/RepoTasks.csproj', '-c', 'Release'], cwd=source, env=env, check=True)
     report = {}
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work).resolve()
@@ -125,9 +125,8 @@ def run(args):
         for issue in cases:
             project, product, method, count = CASES[issue]
             name = Path(project).stem
-            if not args.prebuilt:
-                subprocess.run([bootstrap, 'build', project, '-c', 'Debug', '-m:2'], cwd=source, env=env, check=True)
-            test_bin = (args.prebuilt.resolve() if args.prebuilt else source / 'artifacts/bin') / name / 'Debug/net8.0'
+            subprocess.run([bootstrap, 'build', project, '-c', 'Debug', '-m:2'], cwd=source, env=env, check=True)
+            test_bin = source / 'artifacts/bin' / name / 'Debug/net8.0'
             with tempfile.TemporaryDirectory(dir=tmp) as test_dir:
                 # The ASP.NET source tests use project references. Replace app-local platform DLLs in
                 # an isolated fixture copy and observe the actual modules selected by VSTest's child.
@@ -165,5 +164,4 @@ if __name__ == '__main__':
     parser.add_argument('--bootstrap-dotnet', type=Path, required=True, help='Upstream build SDK with the ASP.NET global.json SDK installed')
     parser.add_argument('--results', type=Path, required=True)
     parser.add_argument('--issues', default=','.join(CASES), help='Comma-separated ASP.NET issue numbers (2,3,6,7,8,9)')
-    parser.add_argument('--prebuilt', type=Path, help='Existing artifacts/bin from the specified ASP.NET fixture commit; CI should build from source')
     run(parser.parse_args())
