@@ -8,6 +8,7 @@ on:
       - .github/workflows/test-linux-release-inputs.yml
       - .github/fork-release/test-consumer.sh
       - .github/fork-release/consumer/**
+      - src/Features/JsonPatch/**
       - Directory.Build.targets
       - eng/Versions.props
 permissions:

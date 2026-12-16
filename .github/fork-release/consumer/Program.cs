@@ -13,6 +13,20 @@ var change = new JsonPatchDocument<Example>();
 change.Replace(x => x.Name, "updated");
 change.ApplyTo(value);
 if (value.Name != "updated") throw new Exception("JSON Patch did not update the ordinary model");
+var typed = new JsonPatchDocument<Example>();
+typed.Test(x => x.Name, "original");
+typed.Replace(x => x.Name, "unexpected");
+var errors = new List<JsonPatchError>();
+typed.ApplyTo(value, errors.Add);
+if (errors.Count != 1 || value.Name != "updated") throw new Exception("Typed patch continued after a failed test");
+
+var untyped = new JsonPatchDocument();
+untyped.Test("/Name", "original");
+untyped.Replace("/Name", "unexpected");
+errors.Clear();
+untyped.ApplyTo(value, errors.Add);
+if (errors.Count != 1 || value.Name != "updated") throw new Exception("Untyped patch continued after a failed test");
+
 foreach (var type in new[] { typeof(GrpcJsonTranscodingOptions), typeof(MvcNewtonsoftJsonOptions), typeof(JsonPatchDocument) })
 {
     var a = type.Assembly;
