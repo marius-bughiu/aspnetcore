@@ -14,6 +14,7 @@ namespace Microsoft.AspNetCore.E2ETesting;
 public class BrowserFixture : IAsyncLifetime
 {
     public static string StreamingContext { get; } = "streaming";
+    public static string ManualBeforeUnloadContext { get; } = "manual-before-unload";
     private readonly ConcurrentDictionary<string, (IWebDriver browser, ILogs log)> _browsers = new();
 
     public BrowserFixture(IMessageSink diagnosticsMessageSink)
@@ -122,6 +123,16 @@ public class BrowserFixture : IAsyncLifetime
     private (IWebDriver browser, ILogs log) CreateBrowser(string context, ITestOutputHelper output)
     {
         var opts = new ChromeOptions();
+
+        if (context == ManualBeforeUnloadContext)
+        {
+            // Leave the actual before-unload prompt open for the test to inspect and dismiss.
+            opts.UnhandledPromptBehavior = new UserPromptHandler.PerPromptType
+            {
+                BeforeUnload = UnhandledPromptBehavior.Ignore,
+            };
+            opts.PageLoadStrategy = PageLoadStrategy.None;
+        }
 
         if (context?.StartsWith(StreamingContext, StringComparison.Ordinal) == true)
         {

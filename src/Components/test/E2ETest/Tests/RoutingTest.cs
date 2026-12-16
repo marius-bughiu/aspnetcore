@@ -1084,8 +1084,9 @@ public class RoutingTest : ServerTestBase<ToggleExecutionModeServerFixture<Progr
 
     [Fact]
     [QuarantinedTest("https://github.com/dotnet/aspnetcore/issues/57153")]
-    public void NavigationLock_CanBlockExternalNavigation()
+    public async Task NavigationLock_CanBlockExternalNavigation()
     {
+        await InitializeAsync(BrowserFixture.ManualBeforeUnloadContext);
         SetUrlViaPushState("/");
 
         // Observe completed prompt interop, not checkbox state, before attempting navigation.
