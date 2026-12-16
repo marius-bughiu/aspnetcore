@@ -1,0 +1,76 @@
+name: Test installed ASP.NET fixtures
+on:
+  pull_request:
+    paths:
+      - .github/workflows/test-installed-aspnet-fixtures.yml
+      - .github/fork-release/installed-aspnet/**
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installed:
+    name: Installed ASP.NET fixtures on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            repo: dotnet
+            artifact: '16948025260'
+            digest: 86449c1f4f5013d50d74090c3acf58e3898dafedb07499a7ec25f2946ce315a0
+          - os: windows-2022
+            repo: installer
+            artifact: '16938658314'
+            digest: 7a427bd1652a6ff37d0e3b318115405ee8169a3bdec37f919508b9d1a560b11d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: .github/fork-release/installed-aspnet
+          path: driver
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 39cafd2241b658ab1eeebef7cfe486c3e5c0c55e
+          submodules: true
+          path: aspnet
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        env:
+          DOTNET_INSTALL_DIR: ${{ github.workspace }}/bootstrap
+        with:
+          dotnet-version: |
+            8.0.131
+            8.0.134
+      - name: Extract the immutable previous candidate
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+          REPO: ${{ matrix.repo }}
+          DIGEST: ${{ matrix.digest }}
+        run: |
+          import hashlib, os, shutil, subprocess, zipfile
+          from pathlib import Path
+          with open('artifact.zip', 'wb') as out:
+              subprocess.run(['gh','api',f'repos/marius-bughiu/{os.environ["REPO"]}/actions/artifacts/{os.environ["ARTIFACT"]}/zip'], stdout=out, check=True)
+          with open('artifact.zip','rb') as f:
+              if hashlib.file_digest(f,'sha256').hexdigest() != os.environ['DIGEST']:
+                  raise RuntimeError('Unexpected candidate envelope')
+          with zipfile.ZipFile('artifact.zip') as archive:
+              names = [name for name in archive.namelist() if name.startswith('files/dotnet-sdk-') and name.endswith(('.zip','.tar.gz'))]
+              if len(names)!=1: raise RuntimeError(names)
+              payload = Path(names[0]).name
+              with archive.open(names[0]) as src, open(payload,'wb') as dst: shutil.copyfileobj(src,dst)
+          Path('candidate').mkdir()
+          subprocess.run(['tar','-xf',payload,'-C','candidate'],check=True)
+      - name: Run existing ASP.NET fixtures using installed DLLs
+        shell: python
+        env:
+          DOTNET_INSTALL_DIR: ${{ github.workspace }}/bootstrap
+        run: |
+          import os, subprocess, sys
+          from pathlib import Path
+          bootstrap=Path('bootstrap') / ('dotnet.exe' if os.name=='nt' else 'dotnet')
+          subprocess.run([sys.executable,'driver/.github/fork-release/installed-aspnet/test-installed-aspnet.py','--aspnet-source','aspnet','--sdk-root','candidate','--bootstrap-dotnet',bootstrap,'--results','results'],check=True)
