@@ -8,6 +8,7 @@ on:
       - src/Servers/IIS/AspNetCoreModuleV2/CommonLibTests/CommonLibTests.vcxproj
       - src/Servers/IIS/AspNetCoreModuleV2/CommonLibTests/websocket_close_tests.cpp
       - src/Servers/IIS/IIS/test/IISExpress.FunctionalTests/OutOfProcess/WebSocketLifetimeTests.cs
+      - src/submodules/googletest
       - .github/workflows/test-ancm-websocket.yml
 
 permissions:

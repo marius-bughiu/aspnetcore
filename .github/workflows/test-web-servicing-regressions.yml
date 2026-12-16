@@ -1,0 +1,91 @@
+name: Verify 8.0.1160 ASP.NET servicing tests
+on:
+  pull_request:
+    branches: [release/8.0]
+    paths:
+      - src/Features/JsonPatch/**
+      - src/Servers/Kestrel/Core/src/Internal/Http2/Http2Connection.cs
+      - src/Servers/Kestrel/Core/src/Internal/Infrastructure/KestrelTrace.Http2.cs
+      - src/Servers/Kestrel/test/Interop.FunctionalTests/Http3/Http3RequestTests.cs
+      - src/Components/test/E2ETest/Tests/RoutingTest.cs
+      - eng/helix/content/runtests.sh
+      - .github/workflows/test-web-servicing-regressions.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [jsonpatch, pooling, navigation]
+    env:
+      DOTNET_INSTALL_DIR: ${{ github.workspace }}/.dotnet
+      YARN_IGNORE_ENGINES: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: |
+            8.0.131
+            8.0.134
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: matrix.suite == 'navigation'
+        with:
+          node-version: '20'
+          package-manager-cache: false
+      - name: Install Linux QUIC for the HTTP/2 and HTTP/3 interoperability test
+        if: matrix.suite == 'pooling'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libmsquic
+      - name: Generate project build files and compile repository tasks
+        run: |
+          dotnet msbuild eng/tools/GenerateFiles/GenerateFiles.csproj -restore -t:GenerateDirectoryBuildFiles
+          dotnet build eng/tools/RepoTasks/RepoTasks.csproj -c Release
+      - name: Run the servicing fixtures on .NET 8
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          case "$SUITE" in
+            jsonpatch) project=src/Features/JsonPatch/test/Microsoft.AspNetCore.JsonPatch.Tests.csproj
+                       filter='FullyQualifiedName~.JsonPatchDocumentTest.' ;;
+            pooling) project=src/Servers/Kestrel/test/Interop.FunctionalTests/Interop.FunctionalTests.csproj
+                     filter='FullyQualifiedName~POST_MultipleRequests_PooledStreamAndHeaders' ;;
+            navigation) project=src/Components/test/E2ETest/Microsoft.AspNetCore.Components.E2ETests.csproj
+                        filter='FullyQualifiedName~NavigationLock_CanBlockExternalNavigation'
+                        export CHROMEWEBDRIVER="$(dirname "$(command -v chromedriver)")" ;;
+          esac
+          dotnet test "$project" -f net8.0 -m:2 -p:UpdateAspNetCoreKnownFramework=false -p:IgnoreYarnWarnings=true \
+            --filter "$filter" --results-directory "$RUNNER_TEMP/results" --logger 'trx;LogFileName=outcome.trx'
+          python3 - "$RUNNER_TEMP/results/outcome.trx" <<'PYTHON'
+          import os, sys
+          import xml.etree.ElementTree as ET
+          results=ET.parse(sys.argv[1]).findall(".//{*}UnitTestResult")
+          assert results and all(r.get("outcome") == "Passed" for r in results), [(r.get("testName"),r.get("outcome")) for r in results]
+          names=[r.get("testName") for r in results]
+          required={"jsonpatch":["ApplyTo_WithErrorCallback_StopsAfterFirstFailedOperation","ApplyTo_NonGeneric_WithErrorCallback_StopsAfterFirstFailedOperation"],
+                    "pooling":["Http2","Http3"],"navigation":["NavigationLock_CanBlockExternalNavigation"]}
+          for name in required[os.environ["SUITE"]]:
+              assert any(name in n for n in names), names
+          print(f"Verified {len(results)} passing cases.", flush=True)
+          PYTHON
+      - name: Check the Helix runner passes the right certificate setting to the SDK
+        if: matrix.suite == 'jsonpatch'
+        run: |
+          bash -n eng/helix/content/runtests.sh
+          mkdir -p "$RUNNER_TEMP/fixture"
+          cp eng/helix/content/runtests.sh "$RUNNER_TEMP/fixture"
+          printf '%s\n' '#!/bin/sh' 'echo "CERT_ENV=${DOTNET_GENERATE_ASPNET_CERTIFICATE-unset}"' > "$RUNNER_TEMP/fixture/dotnet"
+          chmod +x "$RUNNER_TEMP/fixture/dotnet"
+          for queue in OSX.13.Arm64.Open Ubuntu.2204.Amd64.Open; do
+            expected=unset
+            [[ "$queue" == OSX.* ]] && expected=false
+            env -u DOTNET_GENERATE_ASPNET_CERTIFICATE PATH="$RUNNER_TEMP/fixture:$PATH" \
+              bash "$RUNNER_TEMP/fixture/runtests.sh" Fixture.dll 8.0 "$queue" x64 false 15 false | grep -Fx "CERT_ENV=$expected"
+          done
